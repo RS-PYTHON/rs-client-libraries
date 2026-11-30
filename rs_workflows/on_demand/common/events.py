@@ -83,3 +83,60 @@ def emit_product_generated_events(
             logger.warning(f"⚠️ Event '{event_name}' was not emitted")
         else:
             logger.info(f"Event '{event_name}' (id='{event.id}') emitted.")
+
+
+def emit_quicklook_event(
+    event_name: str,
+    resource_prefix: str,
+    resource_name: str,
+    owner_id: str,
+    products: list[dict[str, Any]],
+) -> None:
+    """
+    Request the quicklooks of published products, with an event linked to the current flow run.
+
+    Args:
+        event_name: Name of the event, e.g. `rs-python.s3-l1.quicklook-inputs-ready`, that the automation of the
+            quicklook flow expects.
+        resource_prefix: Prefix of the resource ID of the event, e.g. `rs-python.s3-l1-result`, completed by the ID
+            of the current flow run, that the automation of the quicklook flow matches.
+        resource_name: Human-readable name of the resource.
+        owner_id: Owner of the products.
+        products: STAC items of the published products, with their `id` and `collection`.
+    """
+    if not products:
+        return
+
+    flow_run_id = str(runtime.flow_run.id or "unknown")
+    event = emit_event(
+        event=event_name,
+        resource={
+            "prefect.resource.id": f"{resource_prefix}.{flow_run_id}",
+            "prefect.resource.name": resource_name,
+        },
+        related=[
+            {
+                "prefect.resource.id": f"prefect.flow-run.{flow_run_id}",
+                "prefect.resource.role": "flow-run",
+            },
+        ],
+        payload={
+            "owner_id": owner_id,
+            # Only send catalog references; the quicklook flow reads the full items itself.
+            "published_items": [{"id": product["id"], "collection": product["collection"]} for product in products],
+        },
+    )
+    if event is None:
+        # Missing quicklook events do not prevent returning the published processing results.
+        get_logger().warning(
+            "Quicklook-inputs-ready event was not emitted: event=%s, flow_run_id=%s",
+            event_name,
+            flow_run_id,
+        )
+    else:
+        get_logger().info(
+            "Emitted event=%s, event_id=%s, product_count=%d",
+            event_name,
+            event.id,
+            len(products),
+        )

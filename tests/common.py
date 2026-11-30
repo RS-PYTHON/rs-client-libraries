@@ -14,8 +14,9 @@
 
 """Common code for the pytests."""
 
+from importlib import import_module
 from types import ModuleType
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from rs_workflows.utils import dask, dpr
 from rs_workflows.utils.dpr import ProcessorSettings
@@ -185,3 +186,24 @@ def json_landing_page(href: str, user_collection: str, service="catalog", confor
         ],
         "stac_extensions": [],
     }
+
+
+# Libraries only installed in the image of the flow runs, e.g. to generate the quicklooks
+RUNNER_ONLY_MODULES = (
+    "sentineltoolbox",
+    "sentineltoolbox.api",
+    "rasterio",
+    "rasterio.control",
+    "rasterio.transform",
+    "rasterio.warp",
+)
+
+
+def import_with_runner_only_mocks(*module_names: str) -> list[ModuleType]:
+    """
+    Import modules that import the runner-only libraries, replaced by mocks, and restore the module registry
+    afterwards.
+    """
+    with patch.dict("sys.modules", {name: MagicMock() for name in RUNNER_ONLY_MODULES}):
+        # Resolve through sys.modules: restoring patch.dict can leave stale package attributes.
+        return [import_module(name) for name in module_names]

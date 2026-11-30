@@ -186,7 +186,8 @@ After running the processor, the flows emit an event for each generated product,
 
 A processing flow only contains what is specific to its processor: a function that computes the input products and
 the external variables of the processor from the STAC item of the product to process, and runs the processor with
-`call_dpr_flow` (the Sentinel-3 OLCI flows call it through `process_olci()`, that also requests the quicklooks). The
+`call_dpr_flow` (the Sentinel-3 OLCI flows call it through `process_olci()`, that also requests the quicklooks; the
+Sentinel-1 ARD flow requests the quicklooks itself after calling it). The
 identifier of the processing is added to `ProcessingId`, and its settings to the `<identifier>-default-setting`
 variable. The on-demand and systematic flows then only call the helpers of
 `rs_workflows.on_demand.common.product_processing`, that read the settings before the product:

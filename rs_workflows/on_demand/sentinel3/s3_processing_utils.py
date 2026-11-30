@@ -16,12 +16,9 @@
 
 from typing import Any, Literal
 
-from prefect import runtime
-from prefect.events import emit_event
-
 from rs_workflows.flow_utils import FlowEnvArgs, FlowInputProduct, WorkflowType
+from rs_workflows.on_demand.common.events import emit_quicklook_event
 from rs_workflows.utils.dpr import ProcessorSettings, call_dpr_flow
-from rs_workflows.utils.prefect import get_logger
 
 
 async def process_olci(
@@ -50,40 +47,10 @@ def emit_olci_quicklook_event(
     products: list[dict[str, Any]],
 ) -> None:
     """Request quicklooks for published OLCI products, linked to the current flow run."""
-    if not products:
-        return
-
-    flow_run_id = str(runtime.flow_run.id or "unknown")
-    event_name = f"rs-python.s3-{level}.quicklook-inputs-ready"
-    event = emit_event(
-        event=event_name,
-        resource={
-            "prefect.resource.id": f"rs-python.s3-{level}-result.{flow_run_id}",
-            "prefect.resource.name": f"S3 OLCI {level.upper()} products",
-        },
-        related=[
-            {
-                "prefect.resource.id": f"prefect.flow-run.{flow_run_id}",
-                "prefect.resource.role": "flow-run",
-            },
-        ],
-        payload={
-            "owner_id": owner_id,
-            # Only send catalog references; the quicklook flow reads the full items itself.
-            "published_items": [{"id": product["id"], "collection": product["collection"]} for product in products],
-        },
+    emit_quicklook_event(
+        f"rs-python.s3-{level}.quicklook-inputs-ready",
+        f"rs-python.s3-{level}-result",
+        f"S3 OLCI {level.upper()} products",
+        owner_id,
+        products,
     )
-    if event is None:
-        # Missing quicklook events do not prevent returning the published processing results.
-        get_logger().warning(
-            "Quicklook-inputs-ready event was not emitted: event=%s, flow_run_id=%s",
-            event_name,
-            flow_run_id,
-        )
-    else:
-        get_logger().info(
-            "Emitted event=%s, event_id=%s, product_count=%d",
-            event_name,
-            event.id,
-            len(products),
-        )

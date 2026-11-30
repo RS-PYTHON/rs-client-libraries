@@ -70,7 +70,8 @@ def _patch(mocker, item_collection, settings=SETTINGS):
     mocker.patch.object(s1_ard, "get_run_logger", return_value=MagicMock())
     _patch_settings_and_catalog(mocker, item_collection, settings)
     mocker.patch.object(s1_ard, "FlowEnv", return_value=flow_env_mock())
-    return mocker.patch.object(s1_ard, "call_dpr_flow", new=AsyncMock())
+    mocker.patch.object(s1_ard, "emit_quicklook_event")
+    return mocker.patch.object(s1_ard, "call_dpr_flow", new=AsyncMock(return_value=[]))
 
 
 @pytest.mark.parametrize(
@@ -138,8 +139,14 @@ async def test_process_s1ard_requires_the_edh_api_key(mocker, monkeypatch):
 
 
 async def test_process_s1ard_calls_dpr_flow(mocker):
-    """The nominal flow reads its settings, then calls the DPR flow with the reference date and instrument mode."""
+    """
+    The nominal flow reads its settings, then calls the DPR flow with the reference date and instrument mode, and
+    requests the quicklooks of the generated products.
+    """
     dpr_mock = _patch(mocker, _items("IW", "IW"))
+    products = [{"id": "nrb-item", "collection": "s01siwnrb", "properties": {"product:type": "S01SIWNRB"}}]
+    dpr_mock.return_value = products
+    emit_quicklook_event = mocker.patch.object(s1_ard, "emit_quicklook_event")
     load_settings, get_items = _patch_settings_and_catalog(mocker, _items("IW", "IW"))
     flow_env = flow_env_mock()
     mocker.patch.object(s1_ard, "FlowEnv", return_value=flow_env)
@@ -161,6 +168,13 @@ async def test_process_s1ard_calls_dpr_flow(mocker):
     assert {p.collection_name for p in kwargs["input_products"]} == {"s01siwslc"}
     assert kwargs["pipeline"] == "SLC__1_NRB__1"
     assert kwargs["temporary_folder"] == s1_ard.TEMPORARY_FOLDER
+    emit_quicklook_event.assert_called_once_with(
+        "rs-python.s1-ard.quicklook-inputs-ready",
+        "rs-python.s1-ard-result",
+        "S1 ARD products",
+        ENV_ARGS.owner_id,
+        products,
+    )
 
 
 async def test_process_s1ard_without_reference_date_reads_the_reference_db(mocker):
@@ -279,6 +293,7 @@ async def test_process_s1ard_reference(mocker):
     item_collection = _items("EW")
     dpr_mock = _patch(mocker, item_collection)
     check, publish = _patch_reference_db(mocker)
+    emit_quicklook_event = mocker.patch.object(s1_ard, "emit_quicklook_event")
     # The generic flow reads the folder of the REFERENCE_DB from the context variable
     dpr_mock.side_effect = lambda *args, **kwargs: seen.append(s1_ard.S1ARD_REFERENCE_DB_PATH.get())
     seen: list[str | None] = []
@@ -295,6 +310,8 @@ async def test_process_s1ard_reference(mocker):
     assert s1_ard.S1ARD_REFERENCE_DB_PATH.get() is None
     publish.assert_awaited_once()
     assert publish.call_args.args[1:] == (REFERENCE_DB_PATH, item_collection.items[0])
+    # The REFERENCE_DB is not a product with a quicklook
+    emit_quicklook_event.assert_not_called()
 
 
 async def test_process_s1ard_reference_not_published_if_the_processing_fails(mocker):

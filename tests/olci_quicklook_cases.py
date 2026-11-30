@@ -15,10 +15,9 @@
 """Exercise quicklook generation through the flow, with external services and rasterio mocked."""
 
 from datetime import datetime, timezone
-from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call
 
 import numpy as np
 import pytest
@@ -26,25 +25,15 @@ import xarray as xr
 from PIL import Image
 from pystac import Asset, Item
 
-# Allow collection without runner-only packages; restore the module registry afterwards.
-with patch.dict(
-    "sys.modules",
-    {
-        name: MagicMock()
-        for name in (
-            "sentineltoolbox",
-            "sentineltoolbox.api",
-            "rasterio",
-            "rasterio.control",
-            "rasterio.transform",
-            "rasterio.warp",
-        )
-    },
-):
-    # Resolve through sys.modules: restoring patch.dict can leave stale package attributes.
-    common = import_module("rs_workflows.on_demand.sentinel3.olci_quicklook_common")
-    l1 = import_module("rs_workflows.on_demand.sentinel3.s3_l1_olci_quicklook")
-    l2 = import_module("rs_workflows.on_demand.sentinel3.s3_l2_olci_quicklook")
+from tests.common import import_with_runner_only_mocks
+
+# Allow collection without runner-only packages.
+shared, common, l1, l2 = import_with_runner_only_mocks(
+    "rs_workflows.on_demand.common.quicklooks",
+    "rs_workflows.on_demand.sentinel3.olci_quicklook_common",
+    "rs_workflows.on_demand.sentinel3.s3_l1_olci_quicklook",
+    "rs_workflows.on_demand.sentinel3.s3_l2_olci_quicklook",
+)
 
 OWNER = "test-owner"
 PRODUCT_HREF = "s3://test-bucket/product.zarr"
@@ -86,13 +75,13 @@ class OlciQuicklookTests:
         item = Item("product", None, None, datetime(2025, 6, 12, tzinfo=timezone.utc), {})
         item.stac_extensions = [FILE_EXTENSION]
         item.add_asset("metadata", Asset("s3://test-bucket/metadata.json", media_type="application/json"))
-        item.add_asset("product", Asset(PRODUCT_HREF + "/", media_type=common.ZARR_MEDIA_TYPE))
+        item.add_asset("product", Asset(PRODUCT_HREF + "/", media_type=shared.ZARR_MEDIA_TYPE))
 
         # Replace Prefect setup and catalog access, and supply harmless S3 credentials.
-        flow_env = mocker.patch.object(common, "FlowEnv").return_value
+        flow_env = mocker.patch.object(shared, "FlowEnv").return_value
         catalog = flow_env.rs_client.get_catalog_client.return_value
         catalog.get_item.return_value = item
-        mocker.patch.object(common, "get_logger")
+        mocker.patch.object(shared, "get_logger")
         for name, value in {
             "S3_ACCESSKEY": "testing",
             "S3_SECRETKEY": "testing",
@@ -105,9 +94,9 @@ class OlciQuicklookTests:
         toolbox = MagicMock()
         toolbox.api.open_datatree.return_value = SimpleNamespace(measurements=measurements)
         rasterio = MagicMock()
+        mocker.patch.object(shared, "S3BucketCredentials", toolbox.api.S3BucketCredentials)
+        mocker.patch.object(shared, "open_datatree", toolbox.api.open_datatree)
         for name, replacement in {
-            "S3BucketCredentials": toolbox.api.S3BucketCredentials,
-            "open_datatree": toolbox.api.open_datatree,
             "rasterio": rasterio,
             "GroundControlPoint": rasterio.control.GroundControlPoint,
             "from_bounds": rasterio.transform.from_bounds,
@@ -116,7 +105,7 @@ class OlciQuicklookTests:
         }.items():
             mocker.patch.object(common, name, replacement)
         # Capture uploads without contacting S3; expose the setup for each test to customize.
-        upload = mocker.patch.object(common.prefect_utils, "s3_upload_file", new_callable=AsyncMock)
+        upload = mocker.patch.object(shared.prefect_utils, "s3_upload_file", new_callable=AsyncMock)
         return SimpleNamespace(
             generate=generate,
             collection=collection,
@@ -138,7 +127,7 @@ class OlciQuicklookTests:
         # Prepare an item with or without existing projection metadata.
         ctx = quicklook_context
         if projection_present:
-            ctx.item.stac_extensions.append(common.PROJECTION_EXTENSION)
+            ctx.item.stac_extensions.append(shared.PROJECTION_EXTENSION)
             # Also exercise Zarr detection by suffix, without a declared media type.
             ctx.item.assets["product"].media_type = None
 
@@ -230,7 +219,7 @@ class OlciQuicklookTests:
         ctx.catalog.patch_item.assert_called_once_with(
             ctx.collection,
             "product",
-            {"assets": assets, "stac_extensions": [FILE_EXTENSION, common.PROJECTION_EXTENSION]},
+            {"assets": assets, "stac_extensions": [FILE_EXTENSION, shared.PROJECTION_EXTENSION]},
             owner_id=OWNER,
         )
         assert result == {"product": {name: asset["href"] for name, asset in assets.items()}}

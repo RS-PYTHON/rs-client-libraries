@@ -44,6 +44,7 @@ sequenceDiagram
 | S03OLCEFR generated -> S3 L2 OLCI | Event `product.S03OLCEFR.generated` of a `systematic` workflow. | Run `Process S3 L2 OLCI Systematic` (`process-s3-l2-olci-systematic`) with the payload of the event. |
 | S3 L1 OLCI quicklook on quicklook-inputs-ready | Event `rs-python.s3-l1.quicklook-inputs-ready`. | Run `S3L1 OLCI quicklook` with the published items of the event. |
 | S3 L2 OLCI quicklook on quicklook-inputs-ready | Event `rs-python.s3-l2.quicklook-inputs-ready`. | Run `S3L2 OLCI quicklook` with the published items of the event. |
+| S1 ARD quicklook on quicklook-inputs-ready | Event `rs-python.s1-ard.quicklook-inputs-ready`. | Run `S1 ARD quicklook` with the published items of the event. |
 
 The automation runs `process-l0` with the owner (`env`) of the staging flow as `env_args`, with `process.force_systematic` set. The flows
 read their other parameters from the [default settings](customise-dpr-flow.md#default-settings-of-the-processing-flows)
@@ -98,7 +99,11 @@ the STAC item of the product without its assets and links, used by the next flow
 ### Quicklook events
 
 The OLCI flows also emit, in on-demand and systematic processing, a `rs-python.s3-<level>.quicklook-inputs-ready`
-event with the catalog references of all their generated products, that starts the generation of their quicklooks:
+event with the catalog references of all their generated products, that starts the generation of their quicklooks.
+The Sentinel-1 ARD flow `process-s1-ard` emits the same way the `rs-python.s1-ard.quicklook-inputs-ready` event, with
+the `rs-python.s1-ard-result.<flow run id>` resource, after each on-demand processing (see
+[Sentinel-1 flows](../flows/sentinel1-flows.md#quicklooks)). The events are emitted with `emit_quicklook_event()` of
+`rs_workflows.on_demand.common.events`:
 
 ```json
 {

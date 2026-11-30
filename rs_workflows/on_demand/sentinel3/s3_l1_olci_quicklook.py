@@ -20,9 +20,9 @@ from typing import Any
 import numpy as np
 from prefect import flow
 
+from rs_workflows.on_demand.common.quicklooks import normalize_channel
 from rs_workflows.on_demand.sentinel3.olci_quicklook_common import (
     generate_quicklooks,
-    normalize_channel,
     save_quicklooks,
     select_downsampled_geolocation,
 )
