@@ -151,6 +151,25 @@ async def test_stage_session_common_success(mocker):
     assert "SESSION_42" in stage_mock.submit.call_args.kwargs["cadip_search_url"]
 
 
+async def test_stage_session_common_cristal_success(mocker):
+    """A successful CRISTAL staging stages into cri-cadip-session."""
+    check_mock, stage_mock, _ = _patch_stage_session_common(mocker, "successful")
+    flow_env = MagicMock()
+    report = MagicMock()
+
+    result = await stage_session_common.fn(
+        flow_env,
+        CadipCollections.CRI_SGS,
+        "CRA_20261028043132010080",
+        report,
+    )
+
+    assert result is True
+    check_mock.assert_awaited_once_with(flow_env, ["cri-cadip-session"])
+    report.success_step.assert_called_once()
+    assert "CRA_20261028043132010080" in stage_mock.submit.call_args.kwargs["cadip_search_url"]
+
+
 async def test_stage_session_common_failure(mocker):
     """A non-successful staging returns False and reports the failure."""
     _patch_stage_session_common(mocker, "failed")

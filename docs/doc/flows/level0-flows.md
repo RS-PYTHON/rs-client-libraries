@@ -27,9 +27,9 @@ products start the next processing of the chain. In systematic processing, `proc
 3. Check that the catalog collections of the generated products (`generated_product_to_collection_identifier`)
    exist, and that the Dask cluster given by `dask_cluster_name` and the `dask-staging` cluster are running.
 4. Look for the session in the catalog collections `input_collections`. If it is not there, find it in the CADIP
-   collections `cadip_collections` and stage it in the `s0<mission>-cadip-session` catalog collection, which must
+   collections `cadip_collections` and stage it in the `s0<mission>-cadip-session` or `cri-cadip-session` catalog collection, which must
    exist. An unpublished (expired) session is rejected.
-5. Run the Level-0 flow of the mission (`process-s1-l0` or `process-s3-l0`) as a sub-flow, that reads the settings
+5. Run the Level-0 flow of the mission (`process-s1-l0` or `process-s3-l0` or `process-cri-l0`) as a sub-flow, that reads the settings
    again and runs the generic processing flow `process-generic` with:
     - the session as input product,
     - the session date as `start_datetime` and `end_datetime` (the sensing dates are not available for a session),
