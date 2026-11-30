@@ -120,3 +120,8 @@ users (`operator-osam`, `operator-quota`), whose Prefect blocks must be initiali
 The `benchmark-processor` flow (`processor_name`, `processor_version`, `scenario_name`) reads its settings from the
 `benchmarking-<processor_name>-settings` Prefect variable and publishes the `benchmarking-result` artifact. Its
 implementation is a mockup.
+
+Before the processing, the flow checks that the input products are in the catalog, then empties the collections of the
+generated products (`generated_product_to_collection_identifier`): it deletes their STAC items, and the catalog deletes
+their assets from the object storage. The collections of the auxiliary products are never emptied. For safety, the
+flow fails if a collection to empty does not start with `benchmark`.

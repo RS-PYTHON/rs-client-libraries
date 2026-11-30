@@ -77,6 +77,7 @@ collection = Collection(
 )
 catalog_client.add_collection(collection)          # created as "<your login>:my-collection"
 items = list(catalog_client.get_items("my-collection"))
+catalog_client.empty_collection("my-collection")   # removes its items, keeps the collection
 catalog_client.remove_collection("my-collection")  # also removes its items
 ```
 

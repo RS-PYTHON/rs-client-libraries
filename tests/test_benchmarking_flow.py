@@ -67,14 +67,6 @@ async def test_benchmark_processor_task(mocker):
     mocker.patch.object(benchmarking_flow, "get_logger", return_value=mocker.Mock())
 
     artifact_mock = mocker.patch.object(benchmarking_flow, "acreate_markdown_artifact", new_callable=AsyncMock)
-    share_bucket = mocker.Mock(bucket_name="shared-bucket")
-    get_share_bucket_mock = mocker.patch.object(
-        benchmarking_flow,
-        "get_share_bucket",
-        new_callable=AsyncMock,
-        return_value=(share_bucket, None),
-    )
-    s3_delete_mock = mocker.patch.object(benchmarking_flow, "s3_delete")
     generate_payload_path_mock = mocker.patch.object(
         benchmarking_flow,
         "generate_payload_path",
@@ -106,13 +98,8 @@ async def test_benchmark_processor_task(mocker):
         item_id="item-1",
         owner_id="test-owner",
     )
-    get_share_bucket_mock.assert_awaited_once_with()
-    s3_delete_mock.assert_has_calls(
-        [
-            mocker.call("s3://shared-bucket/test-owner/benchmark-aux", log=True),
-            mocker.call("s3://shared-bucket/test-owner/benchmark-output", log=True),
-        ],
-    )
+    # Only the generated product collections are emptied, never the auxiliary ones
+    catalog_client_mock.empty_collection.assert_called_once_with("benchmark-output", owner_id="test-owner", log=True)
     generate_payload_path_mock.assert_awaited_once_with("test-owner")
 
     dpr_processing_mock.assert_awaited_once()

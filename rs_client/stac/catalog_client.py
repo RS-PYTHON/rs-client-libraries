@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from pystac import Collection, Item, ItemCollection, Link, RelType
 from pystac_client import Client
 from pystac_client.collection_client import CollectionClient
+from pystac_client.exceptions import APIError
 from requests import HTTPError, Response
 
 from rs_client.rs_client import TIMEOUT
@@ -467,6 +468,50 @@ class CatalogClient(StacBase):  # type: ignore # pylint: disable=too-many-ancest
             timeout=timeout,
         )
         return self.process_response(response, raise_for_status)
+
+    def empty_collection(
+        self,
+        collection_id: str,
+        owner_id: str | None = None,
+        log: bool = False,
+        timeout: int = TIMEOUT,
+    ) -> int:
+        """Remove/delete all the items of a collection, but keep the collection itself.
+
+        Only the STAC items are deleted: the catalog removes their assets from the object storage.
+        Nothing is done if the collection does not exist.
+
+        Args:
+            collection_id (str): The collection id.
+            owner_id (str, optional): Collection owner ID. If missing, we use self.owner_id.
+            log (bool): If True, log the deleted items.
+            timeout (int): The timeout duration for each HTTP request.
+
+        Returns:
+            int: The number of deleted items.
+
+        Raises:
+            HTTPError in case of server error.
+        """
+        full_collection_id = self.full_collection_id(owner_id, collection_id, ":")
+        try:
+            collection = self.ps_client.get_collection(full_collection_id)
+        except APIError:
+            collection = None
+        if collection is None:
+            if log:
+                self.logger.info(f"Collection '{full_collection_id}' does not exist, nothing to empty")
+            return 0
+
+        # Read all the item IDs before deleting them, so the deletions don't disturb the pagination
+        item_ids = [item.id for item in self.get_items(collection_id, owner_id=owner_id)]
+        for item_id in item_ids:
+            if log:
+                self.logger.info(f"Deleting item '{item_id}' from collection '{full_collection_id}'")
+            self.remove_item(collection_id, item_id, owner_id=owner_id, timeout=timeout)
+        if log:
+            self.logger.info(f"Deleted {len(item_ids)} item(s) from collection '{full_collection_id}'")
+        return len(item_ids)
 
     def update_item(
         self,

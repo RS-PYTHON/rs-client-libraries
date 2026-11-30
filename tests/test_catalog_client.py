@@ -22,6 +22,7 @@ from datetime import datetime
 import pytest
 import responses
 from pystac import Collection, Extent, Item, SpatialExtent, TemporalExtent
+from pystac_client.exceptions import APIError
 from requests import HTTPError
 
 from rs_client.rs_client import RsClient
@@ -355,6 +356,53 @@ def test_remove_item_catalog_client(mocked_stac_catalog_delete_item):  # pylint:
     ##################
 
     catalog.remove_item("S1_L1", "item_0", "toto")
+
+
+def test_empty_collection_catalog_client(
+    mocked_rspy_landing_pages,  # pylint: disable=unused-argument
+    mocker,
+):
+    """Emptying a collection deletes all its items but not the collection itself."""
+    catalog: CatalogClient = RsClient(MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, OWNER_ID).get_catalog_client()
+    get_collection = mocker.patch.object(catalog.ps_client, "get_collection", return_value=mocker.Mock())
+    get_items = mocker.patch.object(
+        catalog,
+        "get_items",
+        return_value=iter([mocker.Mock(id="item_0"), mocker.Mock(id="item_1")]),
+    )
+    remove_item = mocker.patch.object(catalog, "remove_item")
+    remove_collection = mocker.patch.object(catalog, "remove_collection")
+
+    assert catalog.empty_collection("S1_L1", owner_id="toto", log=True, timeout=12) == 2
+
+    get_collection.assert_called_once_with("toto:S1_L1")
+    get_items.assert_called_once_with("S1_L1", owner_id="toto")
+    assert remove_item.call_args_list == [
+        mocker.call("S1_L1", "item_0", owner_id="toto", timeout=12),
+        mocker.call("S1_L1", "item_1", owner_id="toto", timeout=12),
+    ]
+    remove_collection.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["none", "api_error"])
+def test_empty_missing_collection_catalog_client(
+    mocked_rspy_landing_pages,  # pylint: disable=unused-argument
+    mocker,
+    missing,
+):
+    """Emptying a missing collection does nothing, whatever the pystac-client version."""
+    catalog: CatalogClient = RsClient(MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, OWNER_ID).get_catalog_client()
+    if missing == "none":
+        mocker.patch.object(catalog.ps_client, "get_collection", return_value=None)
+    else:
+        mocker.patch.object(catalog.ps_client, "get_collection", side_effect=APIError("NotFoundError"))
+    get_items = mocker.patch.object(catalog, "get_items")
+    remove_item = mocker.patch.object(catalog, "remove_item")
+
+    assert catalog.empty_collection("no_such_collection", log=True) == 0
+
+    get_items.assert_not_called()
+    remove_item.assert_not_called()
 
 
 def test_search_item_inside_collection_catalog_client_mock(
