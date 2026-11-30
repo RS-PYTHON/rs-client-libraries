@@ -275,6 +275,35 @@ async def download_and_extract_assets_task(
                     tmp_path.unlink()
 
 
+ZARR_ROOT_METADATA = ("zarr.json", ".zmetadata", ".zgroup", ".zarray")
+
+
+def zarr_store_root(href: str) -> str:
+    """Resolve a Zarr root metadata href to its store root."""
+    parent, _, name = href.rpartition("/")
+    if parent.lower().endswith(".zarr") and name in ZARR_ROOT_METADATA:
+        return parent
+    return href
+
+
+def adf_product_root(href: str, item_id: str) -> str:
+    """
+    Resolve an asset href to the root folder of its ADF product, i.e. the folder named after the STAC item.
+
+    A folder ADF asset may point to a file nested deep inside the product, e.g. the NetCDF file of an
+    S1 ETAD product: `s3://bucket/collection/<item_id>/measurement/<file>.nc`. The processors expect the
+    product root (`s3://bucket/collection/<item_id>`), which contains `measurement/` and `annotation/`.
+
+    Returns:
+        The product root with a trailing `/`, so that build_adfs() knows it is already a folder,
+        or the unchanged href if it is not under a folder named after the item.
+    """
+    marker = f"/{item_id}/"
+    if (index := href.find(marker)) >= 0:
+        return href[: index + len(marker)]
+    return href
+
+
 async def process_asset(asset_href: str, asset_name: str, use_extension=False) -> str:
     """
     Process an archived AUXIP asset stored in S3 and replace it with its extracted content.
@@ -295,7 +324,7 @@ async def process_asset(asset_href: str, asset_name: str, use_extension=False) -
     - final S3 result: `s3://bucket/path/some_adfs/` containing `file.xml` and the
     extracted content from `content.tar.gz`
 
-    The function returns the new S3 prefix pointing to the extracted content.
+    The function returns an extracted object href when the archive contains files.
     """
     logger = get_logger()
     logger.info(f"Processing asset: {asset_href}")
@@ -358,6 +387,11 @@ async def process_asset(asset_href: str, asset_name: str, use_extension=False) -
         prefix = get_upload_prefix(asset_href, asset_name)
         if use_extension:
             prefix = prefix.rstrip("/") + f"{upload_dir.suffix}/"  # .SAFE or .SEN3 for example
+        zarr_metadata = None
+        if prefix.rstrip("/").lower().endswith(".zarr"):
+            zarr_metadata = next((name for name in ZARR_ROOT_METADATA if (upload_dir / name).is_file()), None)
+            if zarr_metadata is None:
+                raise ValueError(f"No root Zarr metadata found in archive '{asset_name}'")
         logger.info(f"Uploading to prefix: {prefix}")
 
         stage_started = time.perf_counter()
@@ -375,10 +409,10 @@ async def process_asset(asset_href: str, asset_name: str, use_extension=False) -
         await asyncio.to_thread(s3_delete, asset_href)
         logger.info("Asset normalization completed in %.2fs", time.perf_counter() - total_started)
 
-        if prefix.rstrip("/").lower().endswith(".zarr"):
-            zarr_href = prefix.rstrip("/")
-            logger.info(f"Returning normalized Zarr store href: {zarr_href}")
-            return zarr_href
+        if zarr_metadata is not None:
+            metadata_href = prefix.rstrip("/") + "/" + zarr_metadata
+            logger.info(f"Returning normalized Zarr metadata href: {metadata_href}")
+            return metadata_href
 
         if not extracted_files:
             logger.info(f"No extracted files found, returning normalized folder prefix: {prefix}")
@@ -433,7 +467,7 @@ def build_output_lineage(payload: PayloadSchema) -> dict[str, set[str]]:
     if payload.io is None:
         raise ValueError("Payload io configuration is missing")
 
-    workflow = payload.workflow or []
+    workflow = [step for step in (payload.workflow or []) if step.active]
     input_ids = {input_product.id for input_product in payload.io.input_products}
     adf_ids = {adf.id for adf in payload.io.adfs}
 
@@ -448,6 +482,30 @@ def build_output_lineage(payload: PayloadSchema) -> dict[str, set[str]]:
                 raise ValueError(f"Duplicate workflow output reference '{output_reference}'")
             producers[output_reference] = step
             output_references.setdefault(output_id, []).append(output_reference)
+
+    steps_by_name_length = sorted(workflow, key=lambda step: len(step.name), reverse=True)
+
+    def find_producer(reference: str) -> WorkflowStep | None:
+        """Resolve persisted destinations and explicit in-memory PU references."""
+        if reference in input_ids:
+            return None
+        if reference not in producers:
+            if stored_references := output_references.get(reference):
+                if len(stored_references) != 1:
+                    raise ValueError(f"Workflow store input '{reference}' requires exactly one producer")
+                producers[reference] = producers[stored_references[0]]
+                return producers[reference]
+            upstream = next(
+                (
+                    step
+                    for step in steps_by_name_length
+                    if reference.startswith(f"{step.name}.") and len(reference) > len(step.name) + 1
+                ),
+                None,
+            )
+            if upstream is not None:
+                producers[reference] = upstream
+        return producers.get(reference)
 
     resolved: dict[str, set[str]] = {}
     resolving: set[str] = set()
@@ -464,10 +522,10 @@ def build_output_lineage(payload: PayloadSchema) -> dict[str, set[str]]:
         sources = set()
 
         for input_reference in (step.inputs or {}).values():
-            if input_reference in producers:
-                sources.update(resolve_sources(input_reference))
-            elif input_reference in input_ids:
+            if input_reference in input_ids:
                 sources.add(input_reference)
+            elif find_producer(input_reference) is not None:
+                sources.update(resolve_sources(input_reference))
             else:
                 raise ValueError(
                     f"Workflow input '{input_reference}' from step '{step.name}' "
@@ -484,12 +542,34 @@ def build_output_lineage(payload: PayloadSchema) -> dict[str, set[str]]:
         resolved[output_reference] = sources
         return sources
 
+    def ancestor_names(step: WorkflowStep, visiting: set[str] | None = None) -> set[str]:
+        """Identify upstream writers when several steps share an output folder."""
+        visiting = set() if visiting is None else visiting
+        if step.name in visiting:
+            raise ValueError(f"Cyclic workflow dependency detected at '{step.name}'")
+        visiting = visiting | {step.name}
+        ancestors: set[str] = set()
+        for reference in (step.inputs or {}).values():
+            upstream = find_producer(reference)
+            if upstream is not None:
+                ancestors.add(upstream.name)
+                ancestors.update(ancestor_names(upstream, visiting))
+        return ancestors
+
     lineage: dict[str, set[str]] = {}
     for output_product in payload.io.output_products:
         if not output_product.final_product:
             continue
 
         references = output_references.get(output_product.id, [])
+        if len(references) > 1:
+            # Keep the terminal writer; preceding writers only persist intermediates.
+            ancestors = {reference: ancestor_names(producers[reference]) for reference in references}
+            references = [
+                reference
+                for reference in references
+                if not any(producers[reference].name in ancestors[other] for other in references if other != reference)
+            ]
         if len(references) != 1:
             raise ValueError(
                 f"Final output '{output_product.id}' must have exactly one workflow producer, found {references}",

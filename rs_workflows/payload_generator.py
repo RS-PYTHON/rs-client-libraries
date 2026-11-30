@@ -18,6 +18,7 @@ import fnmatch
 import os
 from collections import defaultdict
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
@@ -35,9 +36,11 @@ from rs_workflows.flow_utils import (
     DprProcessIn,
     FlowEnv,
     WriteEngine,
+    select_generated_products,
 )
 from rs_workflows.payload_template import (
     AdfConfig,
+    ExternalModule,
     GeneralConfiguration,
     InputProduct,
     IOConfig,
@@ -48,7 +51,11 @@ from rs_workflows.payload_template import (
 )
 from rs_workflows.storage_configuration import StorageConfig
 from rs_workflows.utils.prefect import get_logger
-from rs_workflows.utils.utils import get_common_and_relative_paths, search_by_name
+from rs_workflows.utils.utils import (
+    get_common_and_relative_paths,
+    search_by_name,
+    zarr_store_root,
+)
 
 FILEPATH_ENV_VAR = "BUCKET_CONFIG_FILE_PATH"
 DEFAULT_FILEPATH = "/app/conf/expiration_bucket.csv"
@@ -65,15 +72,25 @@ CONFIG_DIR = Path(__file__).parent.parent / "config"
 ZARR_WRITE_ENGINES = {WriteEngine.CPM_ZARR.value, WriteEngine.FAST_ZARR.value}
 
 
-def _build_workflow_inputs(unit: dict) -> dict[str, str]:
+def _build_workflow_inputs(unit: dict, available_input_names: set[str] | None) -> dict[str, str]:
     """Map unit inputs to pipeline inputs or upstream workflow outputs."""
     inputs: dict[str, str] = {}
     for input_product in unit.get("input_products", []):
         if isinstance(input_product, dict) and "origin" in input_product and "name" in input_product:
-            if "pipeline_input" in input_product["origin"]:
-                inputs[input_product["name"]] = input_product["name"]
+            if input_product["origin"] == "pipeline_input":
+                name = input_product["name"]
+                if (
+                    available_input_names is not None
+                    and name not in available_input_names
+                    and input_product.get("mandatory") is False
+                ):
+                    continue
+                regex = input_product.get("regex", name)
+                inputs[regex if regex is not None else name] = name
             else:
-                inputs[input_product["name"]] = input_product["origin"]
+                inputs[input_product["regex"] if "regex" in input_product else input_product["name"]] = input_product[
+                    "origin"
+                ]
     return inputs
 
 
@@ -86,12 +103,20 @@ def _build_workflow_adfs(unit: dict) -> dict[str, str]:
     return adfs
 
 
+def _is_snapshot(output: dict) -> bool:
+    return output.get("origin") == "pipeline_internal" and output.get("final_product") is False
+
+
 def _build_workflow_outputs(unit: dict, selected_output_names: set[str] | None) -> dict[str, str]:
     """Map selected unit outputs, preserving task table regexes."""
     outputs: dict[str, str] = {}
     for output_product in unit.get("output_products", []):
         if isinstance(output_product, dict) and "name" in output_product:
-            if selected_output_names is not None and output_product["name"] not in selected_output_names:
+            if (
+                not _is_snapshot(output_product)
+                and selected_output_names is not None
+                and output_product["name"] not in selected_output_names
+            ):
                 continue
             left_part = output_product["regex"] if "regex" in output_product else output_product["name"]
             right_part = output_product["name"]
@@ -99,7 +124,12 @@ def _build_workflow_outputs(unit: dict, selected_output_names: set[str] | None) 
     return outputs
 
 
-def build_workflow_step(unit, selected_output_names: set[str] | None = None):
+def build_workflow_step(
+    unit,
+    selected_output_names: set[str] | None = None,
+    *,
+    available_input_names: set[str] | None = None,
+):
     """
     Constructs a WorkflowStep instance from a unit configuration dictionary.
 
@@ -117,6 +147,8 @@ def build_workflow_step(unit, selected_output_names: set[str] | None = None):
                 - "output_products" (list[dict], optional): List of output product mappings.
         selected_output_names (set[str] | None): Output names selected by collection mappings.
             If provided, only these outputs are included in the step.
+        available_input_names: Pipeline inputs supplied in the request. When provided, absent
+            optional pipeline inputs are omitted.
 
     Returns:
         WorkflowStep: A fully initialized workflow step object.
@@ -124,16 +156,16 @@ def build_workflow_step(unit, selected_output_names: set[str] | None = None):
     Raises:
         ValueError: If a required key is missing from the provided unit dictionary.
     """
-    inputs = _build_workflow_inputs(unit)
+    inputs = _build_workflow_inputs(unit, available_input_names)
     adfs = _build_workflow_adfs(unit)
     outputs = _build_workflow_outputs(unit, selected_output_names)
     try:
         return WorkflowStep(  # type: ignore
             name=unit["name"],
-            active=True,
+            active=unit.get("active", True),
             validate_output=False,
             module=unit["module"],
-            processing_unit=unit["name"].split(".")[0] if "." in unit["name"] else unit["name"],
+            processing_unit=unit.get("processing_unit", unit["name"].split(".")[0]),
             inputs=inputs or None,
             adfs=adfs or None,
             outputs=outputs or None,
@@ -170,7 +202,7 @@ def get_first_asset_dir(item: Item) -> str | None:
     href = first_asset.href
 
     if first_asset.media_type == "application/vnd+zarr":
-        return href
+        return zarr_store_root(href)
 
     parsed = urlparse(href)
 
@@ -345,6 +377,16 @@ def resolve_stac_input_path(catalog_client: CatalogClient, collection: str, stac
     return stac_item, stac_item_path
 
 
+def _set_s3_config_kwargs(store_params: StoreParams | None) -> None:
+    """Set common boto configuration options on S3 storage parameters."""
+    if store_params and store_params.storage_options:
+        store_params.storage_options.config_kwargs = {
+            "connect_timeout": 30,
+            "read_timeout": 120,
+            "retries": {"mode": "standard", "total_max_attempts": 5},
+        }
+
+
 def build_input_products(
     unit,
     dpr_process_in: DprProcessIn,
@@ -383,6 +425,8 @@ def build_input_products(
         mapping = search_by_name(unit.get("input_products", []), product_name)
         if not mapping:
             raise RuntimeError(f"Couldn't find any input for task table entry '{product_name}'")
+        if mapping.get("origin") not in (None, "pipeline_input"):
+            continue  # Upstream products are passed by CPM, without catalog lookup.
 
         # cf story 871/Set S3 configuration in payload.yaml
         store_name = storage_configuration.get_storage_for_specific_product(product_name)
@@ -402,6 +446,8 @@ def build_input_products(
 
         kind = storage_configuration.get_storage_kind(store_name)
         store_params = deepcopy(storage_configuration.get_store_params(store_name))
+        if kind == "obs":
+            _set_s3_config_kwargs(store_params)
 
         if len(products) == 1:
             # Standard case where each input product has a different name (i.e. single STAC item)
@@ -511,11 +557,39 @@ def build_output_products(
     outputs = []
     logger = get_logger()
 
-    mapping_lookup = {p.name: p for p in dpr_process_in.generated_product_to_collection_identifier}
+    mapping_lookup = {
+        p.name: p
+        for p in select_generated_products(
+            dpr_process_in.generated_product_to_collection_identifier,
+            dpr_process_in.instrument_mode,
+        )
+    }
     process_options = dpr_process_in.env.process
 
     for mapping in unit.get("output_products", []):
         product_name = mapping["name"]
+        if _is_snapshot(mapping):
+            if os.path.basename(product_name) != product_name or product_name in ("", ".", ".."):
+                raise ValueError(f"Invalid internal output name: {product_name!r}")
+            store_name = storage_configuration.get_storage_for_pipeline_section("pipeline_internal")
+            if not store_name or storage_configuration.get_storage_kind(store_name) != "shared_disk":
+                raise RuntimeError(f"Internal output '{product_name}' requires a pipeline_internal shared_disk storage")
+            disk_config = storage_configuration.get_disk_storage(store_name)
+            if not disk_config or not disk_config.get("path"):
+                raise RuntimeError(f"Shared disk storage '{store_name}' has no path for '{product_name}'")
+            outputs.append(
+                OutputProduct(
+                    id=product_name,
+                    path=os.path.join(disk_config["path"], product_name),
+                    engine=mapping["engine"],
+                    writer_params=StoreParams(**{"mode": "w", **(mapping.get("writer_params") or {})}),
+                    reopen_params=mapping.get("reopen_params"),
+                    type=mapping.get("type", "file"),
+                    final_product=False,
+                    autoclean=disk_config.get("autoclean", False),
+                ),
+            )
+            continue
 
         logger.info(f"Building output section for name: {product_name}")
         output_product = mapping_lookup.get(product_name)
@@ -548,14 +622,24 @@ def build_output_products(
         if not store_name:
             raise RuntimeError(f"Couldn't find any storage configuration for output product '{product_name}'")
 
+        # The options of the flow environment override the task table, only for the zarr writers
+        engine = mapping["engine"]
+        if engine in ZARR_WRITE_ENGINES and process_options.write_engine is not None:
+            engine = process_options.write_engine.value
+
         # Determine the output path based on the storage kind
         kind = storage_configuration.get_storage_kind(store_name)
         store_params = deepcopy(storage_configuration.get_store_params(store_name))
         autoclean = None
 
         if kind == "obs":
+            if store_params and store_params.storage_options:
+                store_params.storage_options.max_concurrency = 1
+            _set_s3_config_kwargs(store_params)
             bucket_name = find_s3_output_bucket(bucket_configuration, owner_id, output_collection, product_type)
-            output_path = os.path.join("s3://", bucket_name, owner_id, output_collection, str(uuid4()))
+            # EOPF checks that a file output can be written by its engine from its extension
+            extension = ".zarr" if engine in ZARR_WRITE_ENGINES and mapping.get("type", "file") == "file" else ""
+            output_path = os.path.join("s3://", bucket_name, owner_id, output_collection, f"{uuid4()}{extension}")
         elif kind in ("shared_disk", "local_disk"):
             disk_config = storage_configuration.get_disk_storage(store_name)
             if disk_config and disk_config.get("path"):
@@ -572,14 +656,8 @@ def build_output_products(
 
         # Default to write mode, allowing explicit task table settings to override it.
         extra_fields = {"mode": "w", **(mapping.get("writer_params") or {})}
-
-        # The options of the flow environment override the task table, only for the zarr writers
-        engine = mapping["engine"]
-        if engine in ZARR_WRITE_ENGINES:
-            if process_options.write_engine is not None:
-                engine = process_options.write_engine.value
-            if process_options.use_obstore is not None:
-                extra_fields["use_obstore"] = process_options.use_obstore
+        if engine in ZARR_WRITE_ENGINES and process_options.use_obstore is not None:
+            extra_fields["use_obstore"] = process_options.use_obstore
         if not store_params:
             store_params = StoreParams(**extra_fields)
         else:
@@ -592,6 +670,7 @@ def build_output_products(
                 path=output_path,
                 engine=engine,
                 writer_params=store_params,
+                reopen_params=mapping.get("reopen_params"),
                 type=mapping.get("type", "file"),
                 final_product=mapping.get("final_product", True),
                 autoclean=autoclean,
@@ -632,7 +711,17 @@ def get_io(
     """
     catalog_client = flow_env.rs_client.get_catalog_client()
     owner_id = flow_env.owner_id
-    inputs = build_input_products(unit, dpr_process_in, storage_configuration, catalog_client)
+    unit_process_in = dpr_process_in
+    if dpr_process_in.pipeline:
+        external_inputs = {
+            entry["name"]
+            for entry in unit.get("input_products", [])
+            if entry.get("origin", "pipeline_input") == "pipeline_input"
+        }
+        unit_process_in = dpr_process_in.model_copy(
+            update={"input_products": [p for p in dpr_process_in.input_products if p.name in external_inputs]},
+        )
+    inputs = build_input_products(unit, unit_process_in, storage_configuration, catalog_client)
     outputs = build_output_products(unit, dpr_process_in, storage_configuration, owner_id, bucket_configuration)
 
     return inputs, outputs
@@ -671,21 +760,25 @@ def build_adfs(
     for adfs_id, adfs_entries in grouped_adfs.items():
         adfs_name = storage_configuration.default_adfs_storage
         store_params = deepcopy(storage_configuration.get_store_params(adfs_name))
+        if storage_configuration.get_storage_kind(adfs_name) == "obs":
+            _set_s3_config_kwargs(store_params)
         if len(adfs_entries) == 1:
             # Standard case where each adfs has a different id (i.e. single file)
             path, adfs_type = adfs_entries[0]
-            if adfs_type == "folder":
-                path = os.path.dirname(path)
+            if adfs_type == "folder" and not path.rstrip("/").lower().endswith(".zarr"):
+                # A trailing "/" means the path is already the folder (see adf_product_root), else take its parent
+                path = path.rstrip("/") if path.endswith("/") else os.path.dirname(path)
             # Inject EarthDataHub API Key in path, as per documentation at
             # https://earthdatahub.destine.eu/collections/copernicus-dem/datasets/GLO-30
+            adf_path: str | SecretStr = path
             if (edh_api_key := os.getenv(EDH_API_KEY_ENV_VAR)) and path.startswith(f"https://{DATA_EDH_DOMAIN}/"):
-                path = SecretStr(
+                adf_path = SecretStr(
                     path.replace(DATA_EDH_DOMAIN, f"edh:{edh_api_key}@api.earthdatahub.destine.eu"),
                 )
-            result.append(AdfConfig(id=adfs_id, path=path, adf_params=store_params))
+            result.append(AdfConfig(id=adfs_id, path=adf_path, adf_params=store_params))
         elif isinstance(store_params, StoreParams):
             # Advanced case where several adfs share the same id (i.e. several files)
-            adfs_paths = [p for p, _ in adfs_entries]
+            adfs_paths = [p.rstrip("/") for p, _ in adfs_entries]
             store_params.multiplicity = str(len(adfs_paths))
             # Compute longest common prefix
             common_folder, relative_parts = get_common_and_relative_paths(adfs_paths)
@@ -766,6 +859,46 @@ def generate_payload(  # pylint: disable=unused-argument
     )
 
 
+def _legacy_chunk_sort_key(unit: dict, *, owner: str) -> tuple[bool, str]:
+    """Order legacy chunk candidates by owning module and unit name."""
+    return owner not in unit.get("module", ""), unit["name"]
+
+
+def _legacy_s3_chunk_parameters(unit_list: list[dict]) -> dict:
+    """Read defaults from legacy S3 PU definitions, including inactive PUs.
+
+    Prefer the owning PU over per-step overrides, independently of list order.
+    Modern tables declare these defaults once in pipeline.parameters instead.
+    """
+    defaults = {}
+    for key, owner in (("cadu_chunk_size", "cadu_processing"), ("isp_chunk_size", "merge_and_consolidation")):
+        candidates = [unit for unit in unit_list if isinstance((unit.get("parameters") or {}).get(key), dict)]
+        candidates.sort(key=partial(_legacy_chunk_sort_key, owner=owner))
+        if candidates:
+            source = candidates[0]
+            defaults[key] = deepcopy(source["parameters"][key])
+            get_logger().debug("S3 chunk default %s supplied by %s", key, source["name"])
+    return defaults
+
+
+def _resolve_temporary_path(step: WorkflowStep, storage_configuration: StorageConfig) -> None:
+    """Route an explicit temporary_path to the shared disk directory for this run."""
+    if step.parameters is None or "temporary_path" not in step.parameters:
+        return
+    store_name = storage_configuration.get_storage_for_pipeline_section("other")
+    disk = (
+        storage_configuration.get_disk_storage(store_name)
+        if store_name and storage_configuration.get_storage_kind(store_name) == "shared_disk"
+        else None
+    )
+    if not disk or not os.path.isabs(disk["path"]):
+        raise RuntimeError(
+            f"Step '{step.name}' uses temporary_path and requires an absolute shared_disk path "
+            "in storage configuration section 'product.default.pipeline: other'",
+        )
+    step.parameters = {**step.parameters, "temporary_path": disk["path"]}
+
+
 def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-arguments, too-many-locals
     flow_env: FlowEnv,
     unit_list: list[dict],
@@ -798,10 +931,39 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     logger.info("Building workflow and I/O sections")
     workflow_steps = []
     io_config = IOConfig()
-    selected_output_names = {product.name for product in dpr_process_in.generated_product_to_collection_identifier}
+    selected_output_names = {
+        product.name
+        for product in select_generated_products(
+            dpr_process_in.generated_product_to_collection_identifier,
+            dpr_process_in.instrument_mode,
+        )
+    }
+    available_input_names = {product.name for product in dpr_process_in.input_products}
+    common_chunk_parameters = (
+        _legacy_s3_chunk_parameters(unit_list) if dpr_process_in.processor_name == DprProcessor.S3L0 else {}
+    )
+    seen_inputs: set[str] = set()
+    seen_outputs: dict[str, OutputProduct] = {}
     for unit in unit_list:
         try:
-            workflow_steps.append(build_workflow_step(unit, selected_output_names))
+            workflow_steps.append(
+                build_workflow_step(
+                    unit,
+                    selected_output_names,
+                    available_input_names=available_input_names,
+                ),
+            )
+            if common_chunk_parameters:
+                workflow_steps[-1].parameters = deepcopy(
+                    {
+                        **common_chunk_parameters,
+                        **(workflow_steps[-1].parameters or {}),
+                    },
+                )
+            if not workflow_steps[-1].active:
+                # EOPF skips this PU; its I/O must not be resolved or published.
+                continue
+            _resolve_temporary_path(workflow_steps[-1], storage_configuration)
             input_products, output_products = get_io(
                 unit,
                 dpr_process_in,
@@ -809,10 +971,18 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
                 storage_configuration,
                 bucket_configuration,
             )
-            seen_inputs = {p.id for p in io_config.input_products}
-            io_config.input_products += [p for p in input_products if p.id not in seen_inputs]
-            seen_outputs = {p.id for p in io_config.output_products}
-            io_config.output_products += [p for p in output_products if p.id not in seen_outputs]
+            for product in input_products:
+                if product.id not in seen_inputs:
+                    io_config.input_products.append(product)
+                    seen_inputs.add(product.id)
+            for product in output_products:
+                if product.id in seen_outputs:
+                    # A shared destination can hold intermediate and final outputs.
+                    existing = seen_outputs[product.id]
+                    existing.final_product = bool(existing.final_product or product.final_product)
+                else:
+                    io_config.output_products.append(product)
+                    seen_outputs[product.id] = product
         except KeyError as ke:
             raise ValueError(f"Key {ke} not found in unit list") from ke
 
@@ -842,6 +1012,8 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     if adf_l0cfg:
         io_config.adfs.append(AdfConfig(id="adf_l0cfg", path=adf_l0cfg))
         for workflow_step in workflow_steps:
+            if workflow_step.adfs is None:
+                workflow_step.adfs = {}
             workflow_step.adfs["adf_l0cfg"] = "adf_l0cfg"
 
     # Build the full payload using the schema
@@ -876,12 +1048,18 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
             temporary__folder=dpr_process_in.temporary_folder,
             temporary__folder_s3_secret=temp_folder_s3_secret,
         ),
-        external_modules=external_modules,
+        external_modules=(
+            [ExternalModule.model_validate(module) for module in external_modules]
+            if external_modules is not None
+            else None
+        ),
         workflow=workflow_steps,
         io=io_config,  # type: ignore
         # The dask context_managers section is built in the dpr_service
         # context_managers=context_managers,
         logging=logging,
+        # S3 workflow constructors read mission configuration before ADFs are opened.
+        config=[adf_l0cfg] if dpr_process_in.processor_name == DprProcessor.S3L0 else None,
         secret=["secrets.json"] if temp_folder_s3_secret else None,
     )
     logger.debug(f"Generated payload: \n {payload}")

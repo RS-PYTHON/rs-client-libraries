@@ -22,7 +22,9 @@ general_configuration:
   triggering__stage_s3_temporary_prefix: false
   triggering__stage_s3_memory_fit_safety_ratio: 0.25
   triggering__stage_s3_outputs_min_size: 0
+  triggering__stage_s3_upload_max_concurrency: 7
   zarr__format: 3
+  consolidated: false
 external_modules:
 - name: l0.cadu_processing.cadu_reader
   star_import: true
@@ -44,7 +46,7 @@ workflow:
     fro: fro
   parameters:
     streaming_mode: false
-    temporary_path: ./tmp
+    temporary_path: /my_share_directory/here/00000000-0000-0000-0000-000000000001
     isp_extraction_batch_size: 5
     acquisition_report_output_path: ./acq_report
     test_external_variable: S1A
@@ -69,6 +71,12 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
   output_products:
   - id: S01AISRAW
     path: s3:/rs-dev-cluster-catalog/toto/s01aisraw/00000000-0000-0000-0000-000000000001
@@ -80,7 +88,15 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
+        max_concurrency: 1
       mode: w
+      use_obstore: true
     type: folder
     apply_eoqc: false
   - id: S01GPSRAW
@@ -93,7 +109,15 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
+        max_concurrency: 1
       mode: w
+      use_obstore: true
     type: folder
     apply_eoqc: false
   - id: S01HKMRAW
@@ -106,7 +130,15 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
+        max_concurrency: 1
       mode: w
+      use_obstore: true
     type: folder
     apply_eoqc: false
   - id: S01SARRAW
@@ -119,6 +151,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
+        max_concurrency: 1
       mode: w
       default_codec: None
       encoding:
@@ -128,6 +167,7 @@ io:
         clevel: 3
         shuffle: 2
         blocksize: 0
+      use_obstore: true
     type: folder
     apply_eoqc: false
   adfs:
@@ -140,6 +180,12 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
   - id: osf
     path: s3://mock-bucket/DCS_01_S1A_20200105072204051312_ch1_DSDB_00000.raw.bin
     adf_params:
@@ -149,6 +195,12 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
+        config_kwargs:
+          connect_timeout: 30
+          read_timeout: 120
+          retries:
+            mode: standard
+            total_max_attempts: 5
 context_managers: []
 dask_config:
   distributed.worker.local_directory: ~/eopf/output

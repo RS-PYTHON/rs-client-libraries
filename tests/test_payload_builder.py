@@ -505,7 +505,6 @@ def test_case_8_exact_output():
                     "origin": "pipeline_internal",
                     "type": "file",
                     "engine": "cpm_zarr",
-                    "writer_params": {"consolidate": True},
                 },
             ],
         },
@@ -535,7 +534,6 @@ def test_case_8_exact_output():
                     "origin": "pipeline_internal",
                     "type": "file",
                     "engine": "cpm_zarr",
-                    "writer_params": {"consolidate": True},
                 },
             ],
         },
@@ -549,7 +547,6 @@ def test_case_8_exact_output():
                     "origin": "Geocoding.5.gslcs",
                     "type": "file",
                     "engine": "cpm_zarr",
-                    "reader_params": {"consolidate": True},
                 },
                 {
                     "name": "slcs",
@@ -589,7 +586,6 @@ def test_case_8_exact_output():
                     "origin": "pipeline_output",
                     "type": "file",
                     "engine": "cpm_zarr",
-                    "writer_params": {"consolidate": True},
                 },
             ],
         },
@@ -751,3 +747,33 @@ def test_build_unit_list_io_indexed_by_product_name(selection):
     jsonschema.validate(tasktable, schema)
     assert build_unit_list(tasktable, **selection) == expected
     assert json.dumps(tasktable["io"]) == original_io
+
+
+def test_pipeline_common_parameters_are_copied_and_step_values_override():
+    """Shared chunk settings reach every step without sharing mutable dictionaries."""
+    tasktable = _valid_tasktable()
+    pipeline = tasktable["pipelines"][0]
+    pipeline["parameters"] = {
+        "cadu_chunk_size": {"olci": 10000},
+        "isp_chunk_size": {"S03OLC_IG": 10000},
+        "enabled": True,
+    }
+    pipeline["steps"] = [
+        {"step_id": 1, "unit_name": "u1", "input_products": {}, "output_products": {}},
+        {
+            "step_id": 2,
+            "unit_name": "u1",
+            "input_products": {},
+            "output_products": {},
+            "parameters": {"enabled": False},
+        },
+    ]
+    units = build_unit_list(tasktable, pipeline="p1", processing_mode=None)
+    for unit in units:
+        assert unit["parameters"]["cadu_chunk_size"] == {"olci": 10000}
+        assert unit["parameters"]["isp_chunk_size"] == {"S03OLC_IG": 10000}
+    assert units[0]["parameters"]["enabled"] is True
+    assert units[1]["parameters"]["enabled"] is False
+    units[0]["parameters"]["isp_chunk_size"]["S03OLC_IG"] = 1
+    assert units[1]["parameters"]["isp_chunk_size"]["S03OLC_IG"] == 10000
+    assert pipeline["parameters"]["isp_chunk_size"]["S03OLC_IG"] == 10000

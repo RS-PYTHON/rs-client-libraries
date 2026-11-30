@@ -16,6 +16,7 @@
 
 import logging
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -181,9 +182,10 @@ class FlowEnvProcess(BaseModel):
         write_engine: Engine used to write the zarr products. Written in the `engine` of the zarr output products of
             the payload. None to keep the engine of the task table.
         use_obstore: Use obstore or fsspec (if False) for the final upload to the S3-backed zarr store. Written in
-            the `writer_params` of the zarr output products of the payload. None to keep the CPM default.
+            the `writer_params` of the zarr output products of the payload. True by default, None to keep the CPM
+            default.
         triggering__stage_s3_upload_max_concurrency: Maximum concurrency of the S3 uploads when staging. Written in
-            the `general_configuration` of the payload. None to keep the CPM default.
+            the `general_configuration` of the payload. 7 by default, None to keep the CPM default.
         force_systematic: Run the processing as a systematic one, so that the automations start the next processing
             of the chain from the events of the generated products.
         verbose: not used yet.
@@ -194,11 +196,11 @@ class FlowEnvProcess(BaseModel):
         description="Engine used to write the zarr products. If not set, the engine of the task table is used.",
     )
     use_obstore: bool | None = Field(
-        default=None,
+        default=True,
         description="Use obstore or fsspec (if False) for the final upload to the S3-backed zarr store.",
     )
     triggering__stage_s3_upload_max_concurrency: int | None = Field(
-        default=None,
+        default=7,
         ge=1,
         description="Maximum number of concurrent S3 file uploads used by the CPM staging.",
     )
@@ -308,7 +310,7 @@ class FlowEnv:
         new_calling_span = self.this_span or self.calling_span
         if new_calling_span:
             # Only keep the first n attributes, the other need custom serialization
-            serialized_span = tuple(new_calling_span)[:3]
+            serialized_span = (new_calling_span[0], new_calling_span[1], new_calling_span[2])
         else:
             serialized_span = None
         logging_level = LoggingLevel(self.logging_level) or LoggingLevel.INFO
@@ -391,6 +393,37 @@ class FlowGeneratedProduct(BaseModel):
     def items(self):
         """Helper method to return the model fields as items, useful for logging."""
         return self.model_dump().items()
+
+
+# Sentinel-1 product types of the EOPF naming rules, e.g. S01SIWCSL: MMMSSSPPP with the mission (S01), the sensor and
+# sensor mode (SSS: S for SAR and the instrument mode), and the product (PPP), see
+# https://cpm.pages.eopf.copernicus.eu/eopf-cpm/main/PSFD/3-product-types-naming-rules.html
+S1_PRODUCT_TYPE_PATTERN = re.compile(r"S01S(?P<instrument_mode>IW|EW|SM|WV)[A-Z0-9_]{3}")
+
+
+def get_instrument_mode(product_type: str) -> str | None:
+    """Return the instrument mode of a Sentinel-1 SAR product type, e.g. IW for S01SIWCSL, else None."""
+    match = S1_PRODUCT_TYPE_PATTERN.fullmatch(product_type)
+    return match["instrument_mode"] if match else None
+
+
+def select_generated_products(
+    generated_products: list[FlowGeneratedProduct],
+    instrument_mode: str | InstrumentMode | None,
+) -> list[FlowGeneratedProduct]:
+    """
+    Return the generated products of a processing of the given instrument mode: without the products whose product
+    type is of another instrument mode, e.g. S01SEWCSL and S01SSMCSL for the IW mode. So the products of an output of
+    the task table are written and published in the collection of their instrument mode.
+
+    Args:
+        generated_products: generated_product_to_collection_identifier of the processing.
+        instrument_mode: instrument mode of the processing. If None, all the generated products are returned.
+    """
+    if not instrument_mode:
+        return generated_products
+    mode = InstrumentMode(instrument_mode).value
+    return [product for product in generated_products if get_instrument_mode(product.product_type) in (None, mode)]
 
 
 class AuxiliaryProductMapping(BaseModel):
