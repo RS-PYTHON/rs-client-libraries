@@ -132,6 +132,33 @@ def read_zarr_stac_item(zarr_uri: str) -> Item:
     )
 
 
+def ensure_eopf_origin_datetime(converted_item: Item, safe_item: Item) -> None:
+    """
+    Ensure that the converted item has the 'eopf:origin_datetime' property, mandatory for the DPR processings
+    which compute the origin datetime of their outputs from their input products.
+
+    The property (https://github.com/CS-SI/eopf-stac-extension) is the date time of the input data considered
+    to create the item. The conversion does not change the input data, so the converted item takes the value
+    of the SAFE item when the conversion tool did not set it.
+
+    Raises:
+        RuntimeError: if neither the converted item nor the SAFE item has the property.
+    """
+    if converted_item.properties.get("eopf:origin_datetime"):
+        return
+    origin_datetime = safe_item.properties.get("eopf:origin_datetime")
+    if not origin_datetime:
+        raise RuntimeError(
+            f"Missing 'eopf:origin_datetime' in both the converted item {converted_item.id!r} "
+            f"and the SAFE item {safe_item.id!r}",
+        )
+    get_logger().info(
+        f"Converted item {converted_item.id!r} has no 'eopf:origin_datetime': "
+        f"using the one of the SAFE item {safe_item.id!r}: {origin_datetime}",
+    )
+    converted_item.properties["eopf:origin_datetime"] = origin_datetime
+
+
 @task(name="SAFE conversion")
 async def safe_conversion_task(
     env: FlowEnvArgs,
@@ -410,6 +437,7 @@ async def on_demand_conversion(
         converted_item.geometry = safe_item.geometry
         converted_item.bbox = safe_item.bbox
         converted_item.properties["product:type"] = output_product_type
+        ensure_eopf_origin_datetime(converted_item, safe_item)
 
         # Keep a reference to the staged SAFE item used as conversion input.
         staged_item = catalog_items.to_dict()["features"][0]
