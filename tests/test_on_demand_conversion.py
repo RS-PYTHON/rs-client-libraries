@@ -210,7 +210,7 @@ async def test_on_demand_conversion_orchestrates_safe_conversion_happy_path(monk
         geometry={"type": "Polygon", "coordinates": [[[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]]]},
         bbox=[1, 2, 3, 4],
         datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
-        properties={"product:type": "IW_SLC__1S"},
+        properties={"product:type": "IW_SLC__1S", "eopf:origin_datetime": "2024-01-02T03:04:05Z"},
     )
     staged_safe_item.add_asset(
         "product",
@@ -339,6 +339,8 @@ async def test_on_demand_conversion_orchestrates_safe_conversion_happy_path(monk
     assert converted_item.properties["product:type"] == output_product_type
     assert converted_item.geometry == staged_safe_item.geometry
     assert converted_item.bbox == staged_safe_item.bbox
+    # The conversion tool did not set eopf:origin_datetime: the SAFE item one is used
+    assert converted_item.properties["eopf:origin_datetime"] == "2024-01-02T03:04:05Z"
 
     derived_from_links = converted_item.get_links("derived_from")
     assert len(derived_from_links) == 1
@@ -424,7 +426,7 @@ async def test_on_demand_conversion_reads_safe_item_already_staged(monkeypatch, 
         geometry={"type": "Polygon", "coordinates": [[[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]]]},
         bbox=[1, 2, 3, 4],
         datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
-        properties={"product:type": "IW_SLC__1S"},
+        properties={"product:type": "IW_SLC__1S", "eopf:origin_datetime": "2024-01-02T03:04:05Z"},
     )
     staged_safe_item.add_asset(
         "quick-look.png",
@@ -588,3 +590,45 @@ async def test_safe_conversion_task_logs_the_conversion_warning(monkeypatch, moc
 
     assert result["warning"] == warning
     logger.warning.assert_called_once_with(f"Converted product 's3://bucket/output.zarr': {warning}")
+
+
+@pytest.mark.parametrize(
+    "converted_origin, safe_origin, expected",
+    [
+        # Set by the conversion tool: kept
+        ("2024-01-03T00:00:00Z", "2024-01-02T00:00:00Z", "2024-01-03T00:00:00Z"),
+        # Not set by the conversion tool: taken from the SAFE item
+        (None, "2024-01-02T00:00:00Z", "2024-01-02T00:00:00Z"),
+    ],
+)
+def test_ensure_eopf_origin_datetime(mocker, converted_origin, safe_origin, expected):
+    """The converted item always has eopf:origin_datetime, from the conversion tool or from the SAFE item."""
+    mocker.patch.object(on_demand_conversion_flow, "get_logger", return_value=MagicMock())
+    converted_item = Item(
+        id="converted",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        properties={"eopf:origin_datetime": converted_origin} if converted_origin else {},
+    )
+    safe_item = Item(
+        id="safe",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        properties={"eopf:origin_datetime": safe_origin},
+    )
+
+    on_demand_conversion_flow.ensure_eopf_origin_datetime(converted_item, safe_item)
+
+    assert converted_item.properties["eopf:origin_datetime"] == expected
+
+
+def test_ensure_eopf_origin_datetime_raises_when_missing_everywhere(mocker):
+    """Without eopf:origin_datetime in the converted and SAFE items, the converted item is not published."""
+    mocker.patch.object(on_demand_conversion_flow, "get_logger", return_value=MagicMock())
+    converted_item = Item(id="converted", geometry=None, bbox=None, datetime=datetime(2024, 1, 1), properties={})
+    safe_item = Item(id="safe", geometry=None, bbox=None, datetime=datetime(2024, 1, 1), properties={})
+
+    with pytest.raises(RuntimeError, match="Missing 'eopf:origin_datetime'"):
+        on_demand_conversion_flow.ensure_eopf_origin_datetime(converted_item, safe_item)
