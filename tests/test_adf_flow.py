@@ -1360,8 +1360,6 @@ async def test_adf_conversion_flow_logic_for_s03_stb(
         (AdfType.S00__ADF_OSFAX, "sentinel-1d", "MPL_ORBSCT", "ADF_OSFAX"),
         (AdfType.S00__ADF_OSFAX, "sentinel-2c", "MPL_ORBSCT", "ADF_OSFAX"),
         (AdfType.S00__ADF_OSFAX, "sentinel-3a", "AX___OSF_AX", "ADF_OSFAX"),
-        (AdfType.S00__ADF_FROAX, "cristal-a", "CRI__ADF_RESO_", "ADF_FROAX"),
-        (AdfType.S00__ADF_FPOAX, "cristal-a", "CRI__ADF_PREO_", "ADF_FPOAX"),
     ],
 )
 @pytest.mark.asyncio
@@ -1659,14 +1657,14 @@ def test_create_stac_item_from_zarr_computes_cristal_platform(mocker, tmp_path):
             "product:type": "ADF_FROAX",
             "start_datetime": "2026-10-28T04:31:32Z",
             "end_datetime": "2026-10-28T12:00:00Z",
-            # 'platform' should be inferred as 'cristal' based on the ID prefix
+            # 'platform' should be inferred as 'cristal-a' based on the ID prefix
         },
     }
     zarr.open_group(str(zarr_dir), mode="w", zarr_format=2).attrs.update(zattrs_content)
 
     item = adf_flow.create_stac_item_from_zarr.fn(zarr_dir, "ADF_FROAX")
 
-    assert item.properties["platform"] == "cristal"
+    assert item.properties["platform"] == "cristal-a"
 
 
 @pytest.mark.asyncio

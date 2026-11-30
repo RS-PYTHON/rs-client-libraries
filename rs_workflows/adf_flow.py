@@ -193,7 +193,6 @@ ADF_TYPE_CONFIG: dict[str, AdfConversionConfig] = {
             "sentinel-1": ["MPL_ORBRES"],
             "sentinel-2": ["MPL_ORBRES"],
             "sentinel-3": ["AX___FRO_AX"],
-            "cristal": ["CRI__ADF_RESO_"],
         },
         generated_prod_type="ADF_FROAX",
         script_path=STB_CONVERT_PRODUCTS,
@@ -203,7 +202,6 @@ ADF_TYPE_CONFIG: dict[str, AdfConversionConfig] = {
             "sentinel-1": ["MPL_ORBPRE"],
             "sentinel-2": ["MPL_ORBPRE"],
             "sentinel-3": ["AX___FPO_AX"],
-            "cristal": ["CRI__ADF_PREO_"],
         },
         generated_prod_type="ADF_FPOAX",
         script_path=STB_CONVERT_PRODUCTS,
@@ -459,7 +457,7 @@ def create_stac_item_from_zarr(zarr_path: Path, generated_prod_type: str) -> Ite
                 "'platform' property has been computed from the item name. " f"Value is '{stac_props["platform"]}'",
             )
         elif item_id.lower().startswith(("cria", "cri_a")):
-            stac_props["platform"] = "cristal"
+            stac_props["platform"] = "cristal-a"
             logger.info(
                 "'platform' property has been computed from the item name. " f"Value is '{stac_props["platform"]}'",
             )
