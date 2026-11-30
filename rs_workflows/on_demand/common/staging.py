@@ -19,10 +19,7 @@ from enum import Enum
 from urllib.parse import urlencode, urlparse
 
 from prefect import apause_flow_run, flow, task
-from prefect.artifacts import (
-    acreate_link_artifact,
-    acreate_markdown_artifact,
-)
+from prefect.artifacts import acreate_link_artifact, acreate_markdown_artifact
 from pydantic import BaseModel, Field
 
 from rs_workflows.catalog_flow import check_collections_exist
@@ -156,7 +153,7 @@ class CadipCollections(str, Enum):
     S2_INS = "s2_ins"
     S2_KSE = "s2_kse"
     S3_SGS = "s3_sgs"
-    CR_SGS = "cr_sgs"
+    CRI_SGS = "sgs_cristal"
 
 
 @flow(name="stage-cadip-selection")
@@ -305,8 +302,11 @@ async def stage_session_common(
     logger = get_logger()
 
     # Build catalog collection name based on CADIP collection
-    sat = cadip_collection[1]
-    catalog_cadip_collection = f"s0{sat}-cadip-session"
+    if "cristal" in cadip_collection.lower() or cadip_collection.lower().startswith("cr"):
+        catalog_cadip_collection = "cri-cadip-session"
+    else:
+        sat = cadip_collection[1]
+        catalog_cadip_collection = f"s0{sat}-cadip-session"
 
     # Check that the collection exists, the flow doesn't create it
     await check_collections_exist(flow_env, [catalog_cadip_collection])
