@@ -16,9 +16,7 @@
 
 import json
 import os
-from collections.abc import Awaitable
 from datetime import datetime
-from os import path as osp
 from typing import cast
 
 from prefect import flow, task
@@ -26,10 +24,8 @@ from prefect.artifacts import acreate_markdown_artifact
 from prefect.runtime import flow_run
 from prefect.states import State
 from prefect.variables import Variable
-from prefect_aws.s3 import S3Bucket
 
 from rs_client.ogcapi.dpr_client import DprProcessor
-from rs_common.prefect_utils import get_share_bucket, s3_delete
 from rs_workflows.flow_utils import DprProcessIn, FlowEnv, FlowEnvArgs
 from rs_workflows.utils.dpr import dpr_processing_task, generate_payload_path
 from rs_workflows.utils.prefect import get_logger
@@ -139,12 +135,12 @@ async def benchmark_processor_task(
                 "is available in the catalog.",
             )
 
-        # Retrieve list of collection names to empty before processing
-        collections_to_empty = []
-        for aux_collection in selected_scenario.get("auxiliary_product_to_collection_identifier", []):
-            collections_to_empty.append(aux_collection["collection_name"])
-        for generated_collection in selected_scenario.get("generated_product_to_collection_identifier", []):
-            collections_to_empty.append(generated_collection["collection_name"])
+        # Retrieve list of collection names to empty before processing.
+        # Only the generated products are concerned: the auxiliary products are inputs of the processing.
+        collections_to_empty = [
+            generated_collection["collection_name"]
+            for generated_collection in selected_scenario.get("generated_product_to_collection_identifier", [])
+        ]
 
         # Make sure all collection names start with "benchmark",
         # if it's not the case throw an error and stop the process
@@ -155,13 +151,10 @@ async def benchmark_processor_task(
                     "For safety reasons, all collections used in benchmarking must start with 'benchmark'.",
                 )
 
-        # Get the prefect share bucket
-        share_bucket, _ = await cast(Awaitable[tuple[S3Bucket, str]], get_share_bucket())
-        # Build s3_path for each collection and delete its content
+        # Delete the STAC items of each collection. The catalog deletes their assets from the S3 buckets.
         for collection_name in collections_to_empty:
-            collection_s3_path = osp.join("s3://", share_bucket.bucket_name, env.owner_id, collection_name)
-            logger.info(f"Deleting content of collection '{collection_name}' at '{collection_s3_path}'")
-            s3_delete(collection_s3_path, log=True)
+            logger.info(f"Deleting content of collection '{collection_name}'")
+            catalog_client.empty_collection(collection_name, owner_id=env.owner_id, log=True)
 
         # Build parameters to run a generic DPR process
         logger.info("Creating input configuration to run DPR processing...")
