@@ -632,18 +632,19 @@ def build_output_products(
         store_params = deepcopy(storage_configuration.get_store_params(store_name))
         autoclean = None
 
+        # EOPF checks that a file output can be written by its engine from its extension
+        extension = ".zarr" if engine in ZARR_WRITE_ENGINES and mapping.get("type", "file") == "file" else ""
         if kind == "obs":
             if store_params and store_params.storage_options:
                 store_params.storage_options.max_concurrency = 1
             _set_s3_config_kwargs(store_params)
             bucket_name = find_s3_output_bucket(bucket_configuration, owner_id, output_collection, product_type)
-            # EOPF checks that a file output can be written by its engine from its extension
-            extension = ".zarr" if engine in ZARR_WRITE_ENGINES and mapping.get("type", "file") == "file" else ""
             output_path = os.path.join("s3://", bucket_name, owner_id, output_collection, f"{uuid4()}{extension}")
         elif kind in ("shared_disk", "local_disk"):
             disk_config = storage_configuration.get_disk_storage(store_name)
             if disk_config and disk_config.get("path"):
-                output_path = disk_config["path"]
+                # One path per output in the folder of the run, as for the internal outputs
+                output_path = os.path.join(disk_config["path"], f"{product_name}{extension}")
                 autoclean = disk_config.get("autoclean", False)
             else:
                 raise RuntimeError(

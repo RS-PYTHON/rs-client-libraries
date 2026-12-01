@@ -99,7 +99,7 @@ io:
             total_max_attempts: 5
   output_products:
   - id: DEM
-    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001
+    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001/DEM.zarr
     engine: cpm_zarr
     writer_params:
       mode: w
@@ -107,7 +107,7 @@ io:
     type: file
     apply_eoqc: false
   - id: cslcs
-    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001
+    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001/cslcs.zarr
     engine: cpm_zarr
     writer_params:
       mode: w
@@ -115,7 +115,7 @@ io:
     type: file
     apply_eoqc: false
   - id: gslcs
-    path: s3:/rs-dev-cluster-catalog/toto/s01siwglc/00000000-0000-0000-0000-000000000001.zarr
+    path: s3://rs-dev-cluster-catalog/toto/s01siwglc/00000000-0000-0000-0000-000000000001.zarr
     engine: cpm_zarr
     writer_params:
       storage_options:
@@ -136,7 +136,7 @@ io:
     type: file
     apply_eoqc: false
   - id: simulation_ref
-    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001
+    path: /my_share_directory/here/00000000-0000-0000-0000-000000000001/simulation_ref
     engine: cpm_zarr
     writer_params:
       mode: w

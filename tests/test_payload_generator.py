@@ -1353,6 +1353,23 @@ def test_build_output_products_zarr_extension(sample_unit, mock_dpr_process_in, 
     assert [o.path for o in outputs] == [prefix, f"{prefix}.zarr", prefix]
 
 
+def test_build_output_products_disk_zarr_extension(sample_unit, mock_dpr_process_in, mocker):
+    """
+    The shared disk paths of the zarr file outputs end with .zarr too, as for the intermediate cslcs output of the
+    S1 ARD GSL pipeline: "Engine cpm_zarr is not able to write /mnt/share/ads-01/<uuid>".
+    """
+    sample_unit["output_products"].append({"name": "output3", "engine": "cpm_zarr", "type": "folder"})
+    outputs = _output_products_with_process_options(
+        sample_unit,
+        mock_dpr_process_in,
+        mocker,
+        "shared_disk",
+        ["s3_cache", "cpm_zarr", "cpm_zarr"],
+    )
+    prefix = "/mnt/shared/job"
+    assert [o.path for o in outputs] == [f"{prefix}/output1", f"{prefix}/output2.zarr", f"{prefix}/output3"]
+
+
 @pytest.mark.parametrize(
     "product_type,expected",
     [
@@ -1809,8 +1826,9 @@ def test_build_output_products_disk_uses_disk_path(
     mock_find_bucket.assert_not_called()  # disk path → no S3 bucket resolution
 
     assert len(outputs) == 2
+    # One path per output in the folder of the run
+    assert [out.path for out in outputs] == [f"{disk_path}/output1", f"{disk_path}/output2"]
     for out in outputs:
-        assert out.path == disk_path
         assert out.dump()["writer_params"] == {"mode": "w"}
         assert out.autoclean is True
 

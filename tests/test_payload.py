@@ -15,6 +15,7 @@
 """Test whole payload generation using payload_builder.py, payload_generator.py, the storage configuration, ..."""
 
 import json
+import re
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -42,6 +43,7 @@ from tests.test_utils import setup_worklow_test_env
 
 CONFIG_DIR = Path(__file__).parent / "resources/test_payload"
 DASK_CLUSTER_LABEL = "DASK_CLUSTER_LABEL"
+UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 logger = Logging.default(__name__)
 
@@ -190,14 +192,10 @@ async def test_whole_payload(
         on_demand_processing.S1ARD_REFERENCE_DB_PATH.reset(token)
     payload_dict = payload.dump(reveal_secrets=True)
 
-    # Remove random uuids from output paths, keeping their extension, e.g. .zarr
+    # Remove random uuids from output paths, keeping their extension, e.g. .zarr: the uuid of the S3 outputs, or the
+    # uuid of the run folder of the shared disk outputs, e.g. <folder>/<uuid>/cslcs.zarr
     for product in payload_dict["io"]["output_products"] + payload_dict["io"]["adfs"]:
-        path = product["path"]
-        try:
-            UUID(Path(path).stem)
-            product["path"] = str(Path(path).parent / f"00000000-0000-0000-0000-000000000001{Path(path).suffix}")
-        except ValueError:  # not an uuid
-            pass
+        product["path"] = re.sub(UUID_PATTERN, "00000000-0000-0000-0000-000000000001", product["path"])
 
     for step in payload_dict["workflow"]:
         parameters = step.get("parameters", {})

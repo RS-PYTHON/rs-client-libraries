@@ -79,7 +79,7 @@ io:
             total_max_attempts: 5
   output_products:
   - id: S01AISRAW
-    path: s3:/rs-dev-cluster-catalog/toto/s01aisraw/00000000-0000-0000-0000-000000000001
+    path: s3://rs-dev-cluster-catalog/toto/s01aisraw/00000000-0000-0000-0000-000000000001
     engine: cpm_zarr
     writer_params:
       storage_options:
@@ -100,7 +100,7 @@ io:
     type: folder
     apply_eoqc: false
   - id: S01GPSRAW
-    path: s3:/rs-dev-cluster-catalog/toto/s01gpsraw/00000000-0000-0000-0000-000000000001
+    path: s3://rs-dev-cluster-catalog/toto/s01gpsraw/00000000-0000-0000-0000-000000000001
     engine: cpm_zarr
     writer_params:
       storage_options:
@@ -121,7 +121,7 @@ io:
     type: folder
     apply_eoqc: false
   - id: S01HKMRAW
-    path: s3:/rs-dev-cluster-catalog/toto/s01hkmraw/00000000-0000-0000-0000-000000000001
+    path: s3://rs-dev-cluster-catalog/toto/s01hkmraw/00000000-0000-0000-0000-000000000001
     engine: cpm_zarr
     writer_params:
       storage_options:
@@ -142,7 +142,7 @@ io:
     type: folder
     apply_eoqc: false
   - id: S01SARRAW
-    path: s3:/rs-dev-cluster-catalog/toto/s01sarraw/00000000-0000-0000-0000-000000000001
+    path: s3://rs-dev-cluster-catalog/toto/s01sarraw/00000000-0000-0000-0000-000000000001
     engine: cpm_zarr
     writer_params:
       storage_options:
