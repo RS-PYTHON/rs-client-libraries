@@ -302,7 +302,7 @@ def test_generate_payload_success(
         "triggering__stage_s3_outputs_min_size",
         "triggering__stage_s3_memory_fit_safety_ratio",
     )
-    expected_staging = dict(zip(staging_keys, (True, False, 0, 0.25))) | staging_options
+    expected_staging = dict(zip(staging_keys, (True, False, 0, 0.0001))) | staging_options
     for key in staging_keys:
         setattr(mock_dpr_process_in, key, getattr(staging_input, key))
 

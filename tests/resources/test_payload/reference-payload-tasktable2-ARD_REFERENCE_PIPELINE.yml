@@ -20,7 +20,7 @@ general_configuration:
   triggering__temporary_shared: false
   triggering__stage_s3_outputs: true
   triggering__stage_s3_temporary_prefix: false
-  triggering__stage_s3_memory_fit_safety_ratio: 0.25
+  triggering__stage_s3_memory_fit_safety_ratio: 0.0001
   triggering__stage_s3_outputs_min_size: 0
   triggering__stage_s3_upload_max_concurrency: 7
   zarr__format: 3

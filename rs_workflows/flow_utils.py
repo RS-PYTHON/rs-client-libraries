@@ -517,7 +517,7 @@ class DprProcessIn(BaseModel):
     )
 
     triggering__stage_s3_memory_fit_safety_ratio: float = Field(
-        default=0.25,
+        default=0.0001,
         title="Stage S3 Memory Fit Safety Ratio",
         description=(
             "Fraction of available runner (client) memory used as the threshold for staged S3 Zarr outputs "
