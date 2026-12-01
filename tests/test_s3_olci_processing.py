@@ -178,17 +178,20 @@ async def test_compute_s3l1olci_inputs(  # pylint: disable=too-many-arguments,to
     previous_found,
     natl0_found,
 ):
-    """The next and previous S03OLCL0_ products and the S03NATL0_ product are searched around the given product."""
+    """
+    The next and previous S03OLCL0_ products and the S03NATL0_ product are searched around the given product,
+    with a margin of 30 seconds on each side of the searched interval.
+    """
     found = {
-        ("S03OLCL0_", datetime.fromisoformat("2026-10-01T10:03:00+00:00")): "next-item" if next_found else None,
-        ("S03OLCL0_", datetime.fromisoformat("2026-10-01T09:57:00+00:00")): "previous-item" if previous_found else None,
-        ("S03NATL0_", datetime.fromisoformat("2026-10-01T10:00:00+00:00")): "natl0-item" if natl0_found else None,
+        ("S03OLCL0_", datetime.fromisoformat("2026-10-01T10:02:30+00:00")): "next-item" if next_found else None,
+        ("S03OLCL0_", datetime.fromisoformat("2026-10-01T09:56:30+00:00")): "previous-item" if previous_found else None,
+        ("S03NATL0_", datetime.fromisoformat("2026-10-01T09:59:30+00:00")): "natl0-item" if natl0_found else None,
     }
 
     async def search(env_args, begin, end, product_type, satellite, collection):
         """Return the product found in the catalog, as an ItemCollection-like list."""
         assert env_args is ENV_ARGS
-        assert (end - begin).total_seconds() == 180
+        assert (end - begin).total_seconds() == 180 + 2 * 30
         assert satellite == "sentinel-3a"
         assert collection == (natl0_collection if product_type == "S03NATL0_" else collection_name)
         item_id = found[(product_type, begin)]
