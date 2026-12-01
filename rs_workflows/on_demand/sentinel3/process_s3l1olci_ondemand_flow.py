@@ -99,7 +99,7 @@ async def compute_s3l1olci_inputs(
     start_datetime = datetime.datetime.fromisoformat(start_datetime_txt)
     end_datetime = datetime.datetime.fromisoformat(end_datetime_txt)
     duration = end_datetime - start_datetime
-    margin = datetime.timedelta(seconds=30)
+    margin = datetime.timedelta(seconds=0)
 
     # The first element is the one used to call the flow
     input_products = [FlowInputProduct(name=f"{olcil0_base_name}1", item_id=item_id, collection_name=collection_name)]
