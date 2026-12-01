@@ -122,7 +122,7 @@ def test_emit_product_generated_events_without_platform_or_product_type(mocker):
 
 def test_emit_olci_quicklook_event_without_products(mocker):
     """No quicklook is requested when no product was generated."""
-    emit_event = mocker.patch.object(s3_processing_utils, "emit_event")
+    emit_event = mocker.patch.object(events, "emit_event")
 
     s3_processing_utils.emit_olci_quicklook_event("l1", "owner", [])
 
@@ -133,13 +133,13 @@ def test_emit_olci_quicklook_event_without_products(mocker):
 @pytest.mark.parametrize("emitted", [True, False])
 def test_emit_olci_quicklook_event(mocker, level, emitted):
     """The quicklooks of all the generated products are requested, linked to the current flow run."""
-    mocker.patch.object(s3_processing_utils.runtime.flow_run, "id", "flow-run-id")
+    mocker.patch.object(events.runtime.flow_run, "id", "flow-run-id")
     emit_event = mocker.patch.object(
-        s3_processing_utils,
+        events,
         "emit_event",
         return_value=MagicMock(id="event-id") if emitted else None,
     )
-    logger = mocker.patch.object(s3_processing_utils, "get_logger").return_value
+    logger = mocker.patch.object(events, "get_logger").return_value
 
     s3_processing_utils.emit_olci_quicklook_event(level, "owner", PRODUCTS)
 

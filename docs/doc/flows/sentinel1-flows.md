@@ -71,7 +71,8 @@ The flows are:
 | Flow | Parameters | Description |
 |---|---|---|
 | `process-s1-ard-reference` | `slc`, `env_args`, `verbose` | Run once on a master SLC to generate the `REFERENCE_DB` used by the nominal flow, with the `ARD_REFERENCE_PIPELINE` pipeline. |
-| `process-s1-ard` | `slcs`, `reference_date`, `env_args`, `pipeline`, `reference_db`, `verbose` | Nominal on-demand ARD processing of SLCs, with the given `pipeline` (`SLC__1_CSL__1`, `SLC__1_GSL__1` or `SLC__1_NRB__1`), or by default the pipeline of the settings. With a `reference_date`, the date of the master SLC, in single shot mode. Without `reference_date`, with the `REFERENCE_DB` of the catalog, see below. |
+| `process-s1-ard` | `slcs`, `reference_date`, `env_args`, `pipeline`, `reference_db`, `verbose` | Nominal on-demand ARD processing of SLCs, with the given `pipeline` (`SLC__1_CSL__1`, `SLC__1_GSL__1` or `SLC__1_NRB__1`), or by default the pipeline of the settings. With a `reference_date`, the date of the master SLC, in single shot mode. Without `reference_date`, with the `REFERENCE_DB` of the catalog, see below. Then requests the quicklooks of the generated products, see [Quicklooks](#quicklooks). |
+| `generate-s1-ard-quicklooks` | `owner_id`, `published_items` | Generate a quicklook of each CSL, GSL or NRB product, as a JPEG image and a georeferenced [Cloud Optimized GeoTIFF](https://cogeo.org/), upload them next to the product and add them as `thumbnail` assets of its STAC item, see [Quicklooks](#quicklooks). |
 
 - `slc` and `slcs` are STAC item identifiers of the SLC products, searched in the `input_collections` of the
   settings (default: `s01sewslc`, `s01siwslc`, `s01ssmslc`). All the SLCs must share the same
@@ -144,3 +145,47 @@ sequenceDiagram
         s1ard->>catalog: publish the REFERENCE_DB item, as if it was an output product
     end
 ```
+
+## Quicklooks
+
+At the end of the processing, `process-s1-ard` emits the `rs-python.s1-ard.quicklook-inputs-ready` event with the
+catalog references of the generated CSL, GSL or NRB products (not `process-s1-ard-reference`: the `REFERENCE_DB` has
+no quicklook), see [Systematic processing](../advanced/systematic-processing.md#quicklook-events). The
+`S1 ARD quicklook on quicklook-inputs-ready` automation then runs the `generate-s1-ard-quicklooks` flow (`S1 ARD
+quicklook` deployment) with these products. The flow can also be run from the Prefect dashboard on products already
+published, with their item ID and collection in `published_items`.
+
+For each product, the flow reads the product from its Zarr asset, and writes a quicklook in two formats, uploaded next
+to the product (`<product>.zarr/quicklook.jpg` and `<product>.zarr/quicklook.tif`) and added as `thumbnail` assets of
+its STAC item with a `PATCH` of the catalog:
+
+- `quicklook.jpg`: JPEG image, the pixels without data are white,
+- `quicklook.tif`: [Cloud Optimized GeoTIFF](https://cogeo.org/) in longitude/latitude (`EPSG:4326`), with the
+  `proj:code` of the [projection extension](https://github.com/stac-extensions/projection), the pixels without data
+  are transparent (nodata `0`).
+
+The quicklook is a mosaic, on a longitude/latitude grid covering the `bbox` of the item (2048 pixels on its longest
+side), of the sub-products of the product: one per burst for the CSL and GSL products, one per MGRS tile for the NRB
+products. For each sub-product:
+
+1. The backscatter intensity is read from its `measurements` group: `cslc` (CSL) and `gslc` (GSL), complex, whose
+   intensity is the square of the modulus, or `gamma0` (NRB). With a stack of acquisitions (`acquisition_date`
+   dimension), the most recent acquisition is shown.
+2. The intensity is averaged by blocks of samples, to about the resolution of the quicklook (multilooking, which also
+   reduces the speckle), then converted to decibels.
+3. It is warped on the grid of the quicklook:
+   - the geocoded sub-products (GSL, NRB) from their map projection, given by the `proj:epsg` property of their
+     `stac_discovery` attributes, and their `x` and `y` coordinates,
+   - the sub-products in radar geometry (CSL) from the four corners of their footprint, given by the `geometry` of
+     their `stac_discovery` attributes, in the order of the
+     [SICD](https://nsgreg.nga.mil/doc/view?i=5381) image corners: first range sample of the first azimuth line, first
+     range sample of the last azimuth line, last range sample of the last azimuth line, last range sample of the first
+     azimuth line. This approximate georeferencing is enough for a quicklook.
+
+Where sub-products overlap, the first one is kept. With a co-polarization and a cross-polarization (e.g. `VV` and
+`VH`), the red, green and blue channels are the co-polarization, the cross-polarization and their ratio, in decibels.
+With a single polarization, the quicklook is in grey levels. Each channel is stretched between its 2nd and 98th
+percentiles.
+
+The flow runs in the image of the flow runs, that contains the libraries to read the products and write the images
+(`sentineltoolbox`, `rasterio`, `Pillow`), like the Sentinel-3 OLCI quicklook flows.

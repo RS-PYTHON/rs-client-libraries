@@ -30,7 +30,7 @@ auxiliary files to Zarr, and the operation flows maintain the platform.
 | Conversion | `convert-adf`, `convert-adf-group`, `convert-adf-scheduled`, `import-adf-from-obs`, `convert-safe` | [Common flows](common-flows.md#conversion-flows) |
 | Generic processing | `process-generic` | [Customise the DPR processing](../advanced/customise-dpr-flow.md) |
 | Level-0 processing | `process-l0`, `process-s1-l0`, `process-s3-l0` | [Level-0 flows](level0-flows.md) |
-| Sentinel-1 processing | `process-s1-l0`, `process-s1-ard-reference`, `process-s1-ard` | [Sentinel-1 flows](sentinel1-flows.md) |
+| Sentinel-1 processing | `process-s1-l0`, `process-s1-ard-reference`, `process-s1-ard`, `generate-s1-ard-quicklooks` | [Sentinel-1 flows](sentinel1-flows.md) |
 | Sentinel-2 processing | | [Sentinel-2 flows](sentinel2-flows.md) |
 | Sentinel-3 processing | `process-s3-l0`, `process-s3-l1-olci-ondemand`, `process-s3-l1-olci-systematic`, `process-s3-l2-olci-ondemand`, `process-s3-l2-olci-systematic`, `generate-s3-l1-olci-quicklooks`, `generate-s3-l2-olci-quicklooks` | [Sentinel-3 flows](sentinel3-flows.md) |
 | Operation | `synchronize-osam-accounts`, `update-osam-account`, `collect-obs-logs`, `consolidate-obs-logs`, `initialize-obs-db`, `initialize-pi-db`, `cleanup-offline-workers` | [Common flows](common-flows.md#operation-flows) |
@@ -62,6 +62,7 @@ deployments delivered by default are:
 | Process S1 L0 | `process-s1-l0` | l0, processing, s1 | integrated |
 | Process S1 ARD Reference | `process-s1-ard-reference` | ard, processing, s1 | integrated |
 | Process S1 ARD | `process-s1-ard` | ard, processing, s1 | integrated |
+| S1 ARD quicklook | `generate-s1-ard-quicklooks` | ard, s1, quicklook | integrated |
 | Process S3 L0 | `process-s3-l0` | l0, processing, s3 | integrated |
 | Process S3 L1 OLCI | `process-s3-l1-olci-ondemand` | l1, processing, s3, olci | integrated |
 | Process S3 L1 OLCI Systematic | `process-s3-l1-olci-systematic` | l1, processing, s3, olci, systematic | integrated |
