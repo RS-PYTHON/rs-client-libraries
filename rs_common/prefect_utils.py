@@ -32,6 +32,7 @@ from uuid import UUID
 
 import anyio
 import requests
+from botocore.exceptions import ClientError
 from fastapi.concurrency import run_in_threadpool
 from prefect.blocks.system import Secret
 from prefect.client.orchestration import get_client
@@ -460,6 +461,22 @@ def get_s3_bucket(s3_path: str) -> tuple[S3Bucket, str]:
         )
         S3_BUCKETS[bucket_name] = s3_bucket
         return s3_bucket, object_name
+
+
+def s3_bucket_exists(bucket_name: str) -> bool:
+    """
+    Return True if the S3 bucket exists, False if it doesn't.
+
+    Other errors, e.g. a bucket that exists but can't be accessed with the flow credentials, are raised.
+    """
+    s3_bucket, _ = get_s3_bucket(f"s3://{bucket_name}")
+    try:
+        s3_bucket.credentials.get_s3_client().head_bucket(Bucket=bucket_name)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in ("404", "NoSuchBucket"):
+            return False
+        raise
+    return True
 
 
 @sync_compatible

@@ -197,6 +197,9 @@ The payload is assembled from:
 | Logging level, processing options | The flow parameters. |
 | Engine and upload options of the zarr outputs | The `process` field of `env_args`, see [below](#options-of-the-processing-in-the-payload). |
 
+Then the flow checks that the S3 buckets of the inputs, ADFs and outputs of the payload exist, so that a missing
+bucket fails the flow before the processing instead of when its outputs are written.
+
 The payload is written in the `<absolute_path>/<owner>/<timestamp>` folder of the first `shared_disk` storage of the
 [storage configuration](../advanced/customise-dpr-flow.md#storage-configuration): this disk is mounted both on the Prefect
 workers and on the Dask workers. Then the processor is

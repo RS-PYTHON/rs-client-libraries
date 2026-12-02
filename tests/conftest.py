@@ -257,6 +257,12 @@ def clear_caches():
     StacBase.get_collection.cache_clear()  # pylint:disable=no-member
 
 
+@pytest.fixture(scope="function", autouse=True)
+def s3_buckets_exist(mocker):
+    """The payload generation checks that the S3 buckets exist: consider that they all exist by default."""
+    return mocker.patch("rs_common.prefect_utils.s3_bucket_exists", return_value=True)
+
+
 @pytest.fixture(scope="function", name="mocked_s3")
 def _mocked_s3(monkeypatch):
     """Return a mocked S3 client."""
