@@ -26,15 +26,12 @@ import anyio
 import pytest
 import requests
 import responses
-from botocore.exceptions import ClientError
 from prefect.blocks.system import Secret
 from prefect.exceptions import ObjectNotFound
 from prefect_aws import S3Bucket
 
 from rs_client.osam_client import BucketCredentials
 from rs_common import prefect_utils
-
-from .conftest import MOCKED_BUCKET
 
 OWNER_ID = "OWNER_ID"
 
@@ -471,24 +468,3 @@ async def test_s3_upload_dir_bounded_failure(tmp_path, mocker):
 
     with pytest.raises(RuntimeError, match="S3 upload failed"):
         await prefect_utils.s3_upload_dir(tmp_path, "s3://test-bucket/output", max_concurrency=2)
-
-
-def test_s3_bucket_exists(mocked_s3, mocker, s3_buckets_exist):  # pylint: disable=unused-argument
-    """An existing bucket is found, a missing one isn't."""
-    mocker.stop(s3_buckets_exist)  # Test the real function, not the mock of the autouse fixture
-    mocker.patch.dict(prefect_utils.S3_BUCKETS, clear=True)
-    assert prefect_utils.s3_bucket_exists(MOCKED_BUCKET) is True
-    assert prefect_utils.s3_bucket_exists("missing-bucket") is False
-
-
-def test_s3_bucket_exists_raises_other_errors(mocker, s3_buckets_exist):
-    """The errors other than a missing bucket, e.g. a forbidden access, are raised."""
-    mocker.stop(s3_buckets_exist)  # Test the real function, not the mock of the autouse fixture
-    bucket = Mock()
-    bucket.credentials.get_s3_client.return_value.head_bucket.side_effect = ClientError(
-        {"Error": {"Code": "403", "Message": "Forbidden"}},
-        "HeadBucket",
-    )
-    mocker.patch.object(prefect_utils, "get_s3_bucket", return_value=(bucket, ""))
-    with pytest.raises(ClientError):
-        prefect_utils.s3_bucket_exists("forbidden-bucket")

@@ -49,6 +49,7 @@ from rs_workflows.payload_template import (
     StoreParams,
     WorkflowStep,
 )
+from rs_workflows.storage_access_check import check_storage_access
 from rs_workflows.storage_configuration import StorageConfig
 from rs_workflows.utils.prefect import get_logger
 from rs_workflows.utils.utils import (
@@ -859,44 +860,8 @@ def generate_payload(  # pylint: disable=unused-argument
         bucket_configuration,
         external_modules=external_modules,
     )
-    check_s3_buckets_exist(payload)
+    check_storage_access(payload)
     return payload
-
-
-def check_s3_buckets_exist(payload: PayloadSchema) -> None:
-    """
-    Check that the S3 buckets of the inputs, ADFs and outputs of the payload exist, before running the processor,
-    so that a missing bucket fails the flow before the processing and not when the outputs are written.
-
-    Raises:
-        RuntimeError: If at least one bucket doesn't exist.
-    """
-    logger = get_logger()
-    if payload.io is None:
-        return
-    # Bucket name => IDs of the products that use it
-    products_by_bucket: dict[str, list[str]] = defaultdict(list)
-    for products in (payload.io.input_products, payload.io.adfs, payload.io.output_products):
-        for product in products:
-            # The paths that contain secrets (e.g. URL with an API key) are never S3 paths
-            path = product.path
-            if isinstance(path, str) and path.lower().startswith("s3://"):
-                bucket_name = urlparse(path).netloc
-                if product.id not in products_by_bucket[bucket_name]:
-                    products_by_bucket[bucket_name].append(product.id)
-
-    if not products_by_bucket:
-        return
-    logger.info(f"Checking that the S3 buckets exist: {sorted(products_by_bucket)}")
-    missing = {
-        bucket: product_ids
-        for bucket, product_ids in sorted(products_by_bucket.items())
-        if not prefect_utils.s3_bucket_exists(bucket)
-    }
-    if missing:
-        details = ", ".join(f"{bucket!r} (used by {', '.join(ids)})" for bucket, ids in missing.items())
-        raise RuntimeError(f"The S3 buckets don't exist: {details}")
-    logger.info(f"✅ The S3 buckets exist: {sorted(products_by_bucket)}")
 
 
 def _legacy_chunk_sort_key(unit: dict, *, owner: str) -> tuple[bool, str]:

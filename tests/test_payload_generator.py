@@ -47,7 +47,6 @@ from rs_workflows.payload_generator import (  # load_store_params_from_config,
     build_output_products,
     build_payload,
     build_workflow_step,
-    check_s3_buckets_exist,
     fetch_csv_from_endpoint,
     find_s3_output_bucket,
     generate_payload,
@@ -2318,42 +2317,3 @@ def test_lineage_with_explicit_unwritten_cadu_outputs(source_name):
     workflow[1].inputs = {"olci": "MissingUnit.olci"}
     with pytest.raises(ValueError, match="does not reference a payload input or a workflow output"):
         build_output_lineage(payload)
-
-
-def test_check_s3_buckets_exist(s3_buckets_exist):
-    """The buckets of the S3 inputs, ADFs and outputs are checked once each, the other paths are ignored."""
-    payload = PayloadSchema(
-        workflow=[],
-        io=IOConfig(
-            input_products=[InputProduct(id="in", path="s3://in-bucket/owner/coll/item.zarr", engine="cpm_zarr")],
-            output_products=[
-                OutputProduct(id="out1", path="s3://out-bucket/owner/coll/1.zarr", engine="cpm_zarr"),
-                OutputProduct(id="out2", path="s3://out-bucket/owner/coll/2.zarr", engine="cpm_zarr"),
-                OutputProduct(id="internal", path="/mnt/share/run/internal.zarr", engine="cpm_zarr"),
-            ],
-            adfs=[
-                AdfConfig(id="adf", path="s3://in-bucket/owner/adf/file"),
-                AdfConfig(id="dem", path=SecretStr("https://key@host/dem.zarr")),
-            ],
-        ),
-    )
-    check_s3_buckets_exist(payload)
-    assert sorted(call.args[0] for call in s3_buckets_exist.call_args_list) == ["in-bucket", "out-bucket"]
-
-
-def test_check_s3_buckets_exist_missing(s3_buckets_exist):
-    """A missing bucket fails with the products that use it."""
-    s3_buckets_exist.side_effect = lambda bucket: bucket != "out-bucket"
-    payload = PayloadSchema(
-        workflow=[],
-        io=IOConfig(
-            input_products=[InputProduct(id="in", path="s3://in-bucket/item.zarr", engine="cpm_zarr")],
-            output_products=[
-                OutputProduct(id="out1", path="s3://out-bucket/1.zarr", engine="cpm_zarr"),
-                OutputProduct(id="out2", path="s3://out-bucket/2.zarr", engine="cpm_zarr"),
-            ],
-            adfs=[],
-        ),
-    )
-    with pytest.raises(RuntimeError, match="'out-bucket' \\(used by out1, out2\\)"):
-        check_s3_buckets_exist(payload)

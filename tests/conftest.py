@@ -258,9 +258,9 @@ def clear_caches():
 
 
 @pytest.fixture(scope="function", autouse=True)
-def s3_buckets_exist(mocker):
-    """The payload generation checks that the S3 buckets exist: consider that they all exist by default."""
-    return mocker.patch("rs_common.prefect_utils.s3_bucket_exists", return_value=True)
+def storage_access_check(mocker):
+    """The payload generation checks the S3 access of the processor: consider that it is granted by default."""
+    return mocker.patch("rs_workflows.payload_generator.check_storage_access")
 
 
 @pytest.fixture(scope="function", name="mocked_s3")
