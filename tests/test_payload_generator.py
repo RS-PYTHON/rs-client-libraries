@@ -1833,6 +1833,32 @@ def test_build_output_products_disk_uses_disk_path(
         assert out.autoclean is True
 
 
+@pytest.mark.parametrize("final_product", [None, True])
+def test_build_output_products_pipeline_internal_not_final(sample_unit, mock_dpr_process_in, final_product):
+    """
+    By default, an intermediate output of a pipeline (origin pipeline_internal) is not published in the catalog,
+    even if the task table doesn't set final_product to false for it (e.g. cslcs of the S1 ARD pipelines producing
+    GSL). It is published only if the task table explicitly sets final_product to true for it.
+    """
+    sample_unit["output_products"][0]["origin"] = "pipeline_internal"
+    if final_product is not None:
+        sample_unit["output_products"][0]["final_product"] = final_product
+    sample_unit["output_products"][1]["origin"] = "pipeline_output"
+    mock_storage = MagicMock()
+    mock_storage.get_storage_for_specific_product.return_value = "my_disk"
+    mock_storage.get_storage_kind.return_value = "shared_disk"
+    mock_storage.get_store_params.return_value = None
+    mock_storage.get_disk_storage.return_value = {"path": "/mnt/shared/job-uuid", "autoclean": True}
+    mock_dpr_process_in.generated_product_to_collection_identifier = [
+        FlowGeneratedProduct(name="output1", product_type="out_type", collection_name="OUT_COLL"),
+        FlowGeneratedProduct(name="output2", product_type="out_type2", collection_name="OUT_COLL2"),
+    ]
+
+    outputs = build_output_products(sample_unit, mock_dpr_process_in, mock_storage, "test-owner", [])
+
+    assert [(out.id, out.final_product) for out in outputs] == [("output1", bool(final_product)), ("output2", True)]
+
+
 @pytest.mark.parametrize("kind", ["shared_disk", "local_disk"])
 def test_build_output_products_disk_autoclean_false(
     sample_unit,

@@ -240,6 +240,45 @@ present in `generated_product_to_collection_identifier`. Outputs with `mandatory
 flag, require a mapping; payload generation fails if it is missing. The workflow step's `outputs` section also
 includes only names present in `generated_product_to_collection_identifier`, retaining their task table regexes.
 
+### Published and intermediate outputs
+
+The target of an output in a pipeline step decides if it is published in the catalog:
+
+| Target in the step | Storage section | Published in the catalog |
+|---|---|---|
+| `pipeline_output` | `pipeline_output` (or `other`), usually an S3 bucket | Yes, in the collection given by `generated_product_to_collection_identifier`. |
+| `pipeline_internal` | `pipeline_internal` (or `other`), usually a shared disk | No, it is an intermediate product, unless the unit output has `final_product: true`. |
+
+The `final_product` flag of a unit output in the task table applies to all the pipelines using the unit: with
+`final_product: true`, the output is published in all the pipelines where it is intermediate, so its
+`pipeline_internal` storage must be an S3 bucket. With `final_product: false`, a `pipeline_internal` output is a
+snapshot kept on the shared disk for the next steps of the run, see
+[Sentinel-3 L0 workflow outputs](#sentinel-3-l0-workflow-outputs).
+
+To publish a product that is intermediate in only some pipelines, add a pipeline in the task table of the processor where
+the step that writes it targets `pipeline_output`. The next steps can still read it, with the
+`<unit>.<step_id>.<output>` origin. Then call the flow with this pipeline, and map the product to its collection in
+`generated_product_to_collection_identifier`: the flow checks that the collection exists before the processing,
+and the payload generation fails if the mapping is missing. For example, a Sentinel-1 ARD pipeline that publishes
+both the coregistered (`cslcs`) and the geocoded (`gslcs`) products, where the `SLC__1_GSL__1` pipeline only
+publishes `gslcs`:
+
+```json
+{
+  "name": "SLC__1_CSL__1_GSL__1",
+  "steps": [
+    "... (Calibration, ReferenceDEM and ReferenceGeometry as in SLC__1_GSL__1)",
+    {"unit_name": "Coregistration", "step_id": 4,
+     "input_products": {"slcs": "Calibration.1.slcs", "dem": "ReferenceDEM.2.DEM",
+                        "simulation_ref": "ReferenceGeometry.3.simulation_ref"},
+     "output_products": {"cslcs": "pipeline_output"}},
+    {"unit_name": "Geocoding", "step_id": 5,
+     "input_products": {"slcs": "Coregistration.4.slcs", "simulation_ref": "ReferenceGeometry.3.simulation_ref"},
+     "output_products": {"gslcs": "pipeline_output"}}
+  ]
+}
+```
+
 ## Auxiliary data selection policies
 
 The queries of the task tables implement the input retrieval policies defined by ESA for the Copernicus processors.

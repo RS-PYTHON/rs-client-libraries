@@ -49,6 +49,14 @@ def mock_zarr_groups(mocker, *group_uris: str):
     return mocker.patch("rs_workflows.dpr_flow.is_zarr_group", side_effect=lambda uri: uri in group_uris)
 
 
+def test_s3_list_rejects_local_paths(mocker):
+    """A local path must not be parsed as an S3 path, whose first folder would be taken as a bucket."""
+    get_s3_bucket = mocker.patch("rs_workflows.dpr_flow.prefect_utils.get_s3_bucket")
+    with pytest.raises(ValueError, match="Not an S3 path"):
+        s3_list("/mnt/share/ads-01/run-id/cslcs.zarr")
+    get_s3_bucket.assert_not_called()
+
+
 def test_s3_list_returns_full_s3_paths(mocker):
     """
     Verify that s3_list returns fully-qualified S3 paths for all objects

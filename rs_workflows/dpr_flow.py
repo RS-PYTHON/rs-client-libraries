@@ -47,6 +47,8 @@ from rs_workflows.utils.zarr_utils import is_zarr_group, read_zarr_attributes
 
 def s3_list(s3_prefix: str):
     """List all S3 objects under a prefix without downloading."""
+    if not s3_prefix.lower().startswith("s3://"):
+        raise ValueError(f"Not an S3 path, can't list its objects: {s3_prefix!r}")
     s3_bucket, prefix = prefect_utils.get_s3_bucket(s3_prefix)
     objects = s3_bucket._get_bucket_resource().objects  # pylint: disable=protected-access
 
