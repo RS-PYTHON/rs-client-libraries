@@ -197,8 +197,26 @@ The payload is assembled from:
 | Logging level, processing options | The flow parameters. |
 | Engine and upload options of the zarr outputs | The `process` field of `env_args`, see [below](#options-of-the-processing-in-the-payload). |
 
-Then the flow checks that the S3 buckets of the inputs, ADFs and outputs of the payload exist, so that a missing
-bucket fails the flow before the processing instead of when its outputs are written.
+Then the flow checks that the processor can access its products, so that an access problem fails the flow before
+the processing instead of after it. All the problems found are reported together.
+
+On S3, with the credentials and the endpoint given to the processor in the payload:
+
+- For each input and ADF, it reads the metadata of the first object of its folder, else of the object of its path:
+  the flow fails if the bucket doesn't exist, if there is no object, or if it can't be read. If the objects can't be
+  listed, the processor can only read a file or a Zarr product: the flow reads the object of the path, else the
+  metadata of the Zarr product (`zarr.json`, `.zgroup` or `.zmetadata`), and fails if none is found.
+- For each output, it starts a multipart upload of `<path>/.rspy-write-check`, which needs the same permission as
+  writing an object, then aborts it: no object is written. The flow fails if the bucket doesn't exist or if the
+  upload can't be started. If it can't be aborted, only a warning is logged.
+
+On the shared disks, from the flow, so they must be mounted at the same paths in the Prefect and Dask workers:
+
+- The inputs and ADFs must exist and be readable (and their content listable, for a folder).
+- The outputs, the `temporary__folder` and the `temporary_path` of the steps must be writable: the path itself if
+  it is an existing folder, else its closest existing parent folder, where the processor creates it.
+
+The URLs with secrets, such as the DEM, are not checked.
 
 The payload is written in the `<absolute_path>/<owner>/<timestamp>` folder of the first `shared_disk` storage of the
 [storage configuration](../advanced/customise-dpr-flow.md#storage-configuration): this disk is mounted both on the Prefect
