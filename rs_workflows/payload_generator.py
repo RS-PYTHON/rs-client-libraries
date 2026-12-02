@@ -673,7 +673,8 @@ def build_output_products(
                 writer_params=store_params,
                 reopen_params=mapping.get("reopen_params"),
                 type=mapping.get("type", "file"),
-                final_product=mapping.get("final_product", True),
+                # By default, an intermediate product of a pipeline is not published in the catalog
+                final_product=mapping.get("final_product", mapping.get("origin") != "pipeline_internal"),
                 autoclean=autoclean,
             ),
         )
