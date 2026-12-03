@@ -149,8 +149,8 @@ async def test_get_latest_product_covering_interval(mocker):
                             {"interval": [{"property": "start_datetime"}, {"property": "end_datetime"}]},
                             {
                                 "interval": [
-                                    {"op": "-", "args": ["2026-10-01T10:00:00.000Z", COVER_MARGIN]},
-                                    {"op": "+", "args": ["2026-10-01T10:03:00.000Z", COVER_MARGIN]},
+                                    {"op": "-", "args": ["2026-10-01T10:00:00.000Z", str(COVER_MARGIN)]},
+                                    {"op": "+", "args": ["2026-10-01T10:03:00.000Z", str(COVER_MARGIN)]},
                                 ],
                             },
                         ],
