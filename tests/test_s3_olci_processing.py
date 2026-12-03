@@ -32,6 +32,7 @@ from rs_workflows.on_demand.sentinel3 import (
     process_s3l2olci_ondemand_flow,
     s3_processing_utils,
 )
+from rs_workflows.on_demand.sentinel3.process_s3l1olci_ondemand_flow import COVER_MARGIN
 from rs_workflows.systematic import (
     process_s3l1olci_systematic_flow,
     process_s3l2olci_systematic_flow,
@@ -148,8 +149,8 @@ async def test_get_latest_product_covering_interval(mocker):
                             {"interval": [{"property": "start_datetime"}, {"property": "end_datetime"}]},
                             {
                                 "interval": [
-                                    {"op": "-", "args": ["2026-10-01T10:00:00.000Z", "-2"]},
-                                    {"op": "+", "args": ["2026-10-01T10:03:00.000Z", "-2"]},
+                                    {"op": "-", "args": ["2026-10-01T10:00:00.000Z", COVER_MARGIN]},
+                                    {"op": "+", "args": ["2026-10-01T10:03:00.000Z", COVER_MARGIN]},
                                 ],
                             },
                         ],
