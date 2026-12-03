@@ -42,7 +42,7 @@ OLCL0_DEFAULT_BASE_NAME: str = "S3OLCIL0_"
 NAVL0_DEFAULT_BASE_NAME: str = "S3NAVL0_"
 # Margins (dTa, dTb) in seconds of the LatestValCoverWithSatellite policy used to search the products around the given
 # product: negative, to reduce the interval and accept a small jitter between the dates of consecutive products
-COVER_MARGIN: int = -2
+COVER_MARGIN: int = -30
 
 
 class FlowInputS3l1olci(FlowInputItem):
@@ -99,7 +99,6 @@ async def compute_s3l1olci_inputs(
     start_datetime = datetime.datetime.fromisoformat(start_datetime_txt)
     end_datetime = datetime.datetime.fromisoformat(end_datetime_txt)
     duration = end_datetime - start_datetime
-    margin = datetime.timedelta(seconds=0)
 
     # The first element is the one used to call the flow
     input_products = [FlowInputProduct(name=f"{olcil0_base_name}1", item_id=item_id, collection_name=collection_name)]
@@ -111,8 +110,8 @@ async def compute_s3l1olci_inputs(
     ):
         found = await get_latest_product_covering_interval(
             env_args,
-            start_datetime + shift - margin,
-            end_datetime + shift + margin,
+            start_datetime + shift,
+            end_datetime + shift,
             product_type,
             satellite,
             collection,
