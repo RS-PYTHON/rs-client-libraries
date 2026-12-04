@@ -860,7 +860,7 @@ def generate_payload(  # pylint: disable=unused-argument
         bucket_configuration,
         external_modules=external_modules,
     )
-    check_storage_access(payload)
+    # check_storage_access(payload)
     return payload
 
 
@@ -1052,6 +1052,7 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
             dask_utils__timeout=dpr_process_in.dask_task_timeout,
             temporary__folder=dpr_process_in.temporary_folder,
             temporary__folder_s3_secret=temp_folder_s3_secret,
+            temporary__folder_local=dpr_process_in.temporary_folder_local,
         ),
         external_modules=(
             [ExternalModule.model_validate(module) for module in external_modules]

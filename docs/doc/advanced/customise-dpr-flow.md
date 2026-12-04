@@ -35,7 +35,7 @@ The flow takes a `dpr_input` parameter (`DprProcessIn`) and an optional `retry_c
 | `start_datetime`, `end_datetime` | No | Time interval used to find the auxiliary files, usually the sensing start and stop of the input products. For the Level-0 processing, the input is a session without sensing dates: its publication date is used for both. |
 | `satellite` | No | Satellite, e.g. `sentinel-3a`, used by the queries that depend on the satellite. |
 | `reference_date`, `instrument_mode` | No | Other external variables, used by some task tables. |
-| `temporary_folder`, `temporary_shared`, `dask_task_timeout` | No | Advanced options of the processor run. |
+| `temporary_folder`, `temporary_folder_local`, `temporary_shared`, `dask_task_timeout` | No | Advanced options of the processor run. |
 
 The logging level of the processor is given by `env.logging_level`.
 

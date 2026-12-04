@@ -214,6 +214,9 @@ async def test_call_dpr_flow(mocker, workflow):
     assert dpr_input.unit is None
     assert dpr_input.priority == Priority.HIGH
     assert dpr_input.processing_mode == [ProcessingMode.NRT]
+    assert dpr_input.temporary_folder is None
+    assert dpr_input.temporary_folder_local is None
+    assert dpr_input.temporary_shared is False
     assert dpr_input.workflow_type == workflow
     assert dpr_input.input_products == INPUT_PRODUCTS
     assert dpr_input.start_datetime is not None
@@ -253,4 +256,24 @@ async def test_call_dpr_flow_runs_the_given_pipeline(mocker):
     dpr_input = dpr_processing.call_args.args[0]
     assert dpr_input.pipeline == DprPipeline.S1ARD_REF
     assert dpr_input.unit is None
+    assert dpr_input.temporary_shared is True
+
+
+async def test_call_dpr_flow_forwards_temporary_arguments(mocker):
+    """The worker and client temporary paths are forwarded independently."""
+    dpr_processing, _ = _patch_dpr_flow(mocker)
+    settings = processor_settings()
+    await dpr.call_dpr_flow(
+        ENV_ARGS,
+        settings,
+        INPUT_PRODUCTS,
+        EXTERNAL_VARIABLES,
+        WorkflowType.ON_DEMAND,
+        temporary_folder="/mnt/client",
+        temporary_folder_local="/mnt/worker",
+        temporary_shared=True,
+    )
+    dpr_input = dpr_processing.call_args.args[0]
+    assert dpr_input.temporary_folder == "/mnt/client"
+    assert dpr_input.temporary_folder_local == "/mnt/worker"
     assert dpr_input.temporary_shared is True

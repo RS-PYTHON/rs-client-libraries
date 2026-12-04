@@ -221,6 +221,7 @@ async def call_dpr_flow(
     dask_task_timeout: int | None = None,
     temporary_folder: str | None = None,
     temporary_shared: bool = False,
+    temporary_folder_local: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Run a processor with the generic processing flow `process-generic`, then emit a `product.<product type>.generated`
@@ -237,6 +238,7 @@ async def call_dpr_flow(
         dask_task_timeout: Timeout of the Dask tasks of the processor.
         temporary_folder: Folder of the temporary files of the processor.
         temporary_shared: Whether the temporary folder is shared by the Dask workers.
+        temporary_folder_local: Temporary folder path on the Dask workers and scheduler.
 
     Returns:
         The STAC items of the generated products.
@@ -263,6 +265,7 @@ async def call_dpr_flow(
         dask_task_timeout=dask_task_timeout,
         temporary_folder=temporary_folder,
         temporary_shared=temporary_shared,
+        temporary_folder_local=temporary_folder_local,
         processing_mode=settings.processing_mode,
         **external_variables,
     )
