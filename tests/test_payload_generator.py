@@ -338,6 +338,7 @@ def test_generate_payload_success(
     assert isinstance(payload.general_configuration, GeneralConfiguration)
     assert payload.general_configuration is not None
     general_configuration = payload.general_configuration.dump()
+    assert "temporary__folder_local" not in general_configuration
     assert general_configuration["logging__level"] == general_configuration["logging__progress_level"]
     assert {key: general_configuration[key] for key in staging_keys} == expected_staging
     assert "logging" not in general_configuration
@@ -368,6 +369,43 @@ def test_generate_payload_success(
     )
     expected_config = ["/opt/dask-l0/s3_adf_l0cfg.json"] if processor_name == DprProcessor.S3L0 else None
     assert payload.config == expected_config
+
+
+@pytest.mark.parametrize("processor_name", [DprProcessor.S3L0, DprProcessor.S3L1OLCI, DprProcessor.S3L2OLCI])
+@pytest.mark.parametrize("worker_path", [None, "/mnt/worker"])
+def test_generate_payload_shared_temporary_paths(
+    mocker,
+    sample_unit,
+    mock_dpr_process_in,
+    flow_env,
+    _mock_os_env,
+    processor_name,
+    worker_path,
+):
+    """The payload keeps client and worker paths distinct and omits the optional worker path."""
+    mocker.patch("rs_workflows.payload_generator.StorageConfig", return_value=MagicMock(default_adfs_storage="s3"))
+    mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
+    mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
+    mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
+    mocker.patch("rs_workflows.payload_generator.Secret.load", return_value=MagicMock())
+    mock_dpr_process_in.processor_name = processor_name
+    mock_dpr_process_in.temporary_folder = "/mnt/client"
+    mock_dpr_process_in.temporary_folder_local = worker_path
+    mock_dpr_process_in.temporary_shared = True
+
+    payload = generate_payload.fn(
+        flow_env=flow_env,
+        unit_list=[sample_unit],
+        adfs=[],
+        dpr_process_in=mock_dpr_process_in,
+    )
+    config = payload.dump()["general_configuration"]
+    assert config["triggering__temporary_shared"] is True
+    assert config["temporary__folder"] == "/mnt/client"
+    if worker_path is None:
+        assert "temporary__folder_local" not in config
+    else:
+        assert config["temporary__folder_local"] == worker_path
 
 
 @pytest.mark.parametrize("olci_processor", [DprProcessor.S3L1OLCI, DprProcessor.S3L2OLCI])

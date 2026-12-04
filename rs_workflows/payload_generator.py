@@ -49,7 +49,8 @@ from rs_workflows.payload_template import (
     StoreParams,
     WorkflowStep,
 )
-from rs_workflows.storage_access_check import check_storage_access
+
+# from rs_workflows.storage_access_check import check_storage_access
 from rs_workflows.storage_configuration import StorageConfig
 from rs_workflows.utils.prefect import get_logger
 from rs_workflows.utils.utils import (
@@ -860,7 +861,18 @@ def generate_payload(  # pylint: disable=unused-argument
         bucket_configuration,
         external_modules=external_modules,
     )
-    check_storage_access(payload)
+    # TODO: The check_storage_access function also checks for files such as /opt/dask-l0/s1_adf_l0cfg.json and
+    # /opt/dask-l0/s3_adf_l0cfg.json. These files are available only in the L0 Dask Docker images, as
+    # they are statically included in those images. Since this code runs in the Prefect runner pod, which
+    # does not have access to those files, the checks will consistently fail with this error:
+    # `The processor can't access its products:\n- adf_l0cfg: no file or
+    # folder found at '/opt/dask-l0/s3_adf_l0cfg.json'``
+    # Suggestion 1: Remove the disk-path checks and validate only S3 paths.
+    # Suggestion 2 (future consideration): Some S3 paths might eventually be accessible only from dask worker
+    # pods, with no S3 access available from the prefect runner. We should consider moving
+    # the storage accessibility checks to the Dask workers in that scenario (just before running the processor)
+    # So I guess this whole logic should be moved in rs-dpr-service
+    # check_storage_access(payload)
     return payload
 
 
@@ -1052,6 +1064,7 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
             dask_utils__timeout=dpr_process_in.dask_task_timeout,
             temporary__folder=dpr_process_in.temporary_folder,
             temporary__folder_s3_secret=temp_folder_s3_secret,
+            temporary__folder_local=dpr_process_in.temporary_folder_local,
         ),
         external_modules=(
             [ExternalModule.model_validate(module) for module in external_modules]

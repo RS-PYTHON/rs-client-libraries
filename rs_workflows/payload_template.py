@@ -208,6 +208,7 @@ class GeneralConfiguration(BasePayloadModel):
     triggering__error_policy: str | None = None
     temporary__folder: str | None = None
     temporary__folder_s3_secret: str | None = None
+    temporary__folder_local: str | None = None
     temporary__folder_create_folder: bool | None = None
     triggering__dask_monitor__enabled: bool | None = None
     triggering__dask_monitor__cancel: bool | None = None
