@@ -28,6 +28,7 @@ from rs_workflows.flow_utils import (
     ProcessingMode,
     WorkflowType,
 )
+from rs_workflows.payload_generator import generate_payload
 from rs_workflows.utils import dpr
 from rs_workflows.utils.dpr import ProcessingId
 from tests.common import PROCESSOR_SETTINGS, processor_settings
@@ -150,6 +151,9 @@ async def test_load_processor_settings_fails_without_variable(mocker):
         PROCESSOR_SETTINGS | {"processing_mode": []},
         PROCESSOR_SETTINGS | {"unknown": "field"},
         PROCESSOR_SETTINGS | {"cadip_collections": "s3_sgs"},
+        PROCESSOR_SETTINGS | {"temporary__folder": ""},
+        PROCESSOR_SETTINGS | {"temporary__folder_local": ""},
+        PROCESSOR_SETTINGS | {"triggering__temporary_shared": "true"},
     ],
     ids=[
         "no-processor",
@@ -159,6 +163,9 @@ async def test_load_processor_settings_fails_without_variable(mocker):
         "no-mode",
         "unknown-field",
         "bad-cadip-collections",
+        "empty-client-temporary-folder",
+        "empty-worker-temporary-folder",
+        "bad-temporary-shared",
     ],
 )
 async def test_load_processor_settings_rejects_invalid_settings(mocker, settings):
@@ -277,3 +284,73 @@ async def test_call_dpr_flow_forwards_temporary_arguments(mocker):
     assert dpr_input.temporary_folder == "/mnt/client"
     assert dpr_input.temporary_folder_local == "/mnt/worker"
     assert dpr_input.temporary_shared is True
+
+
+@pytest.mark.parametrize("processing_id", [ProcessingId.S3_L0, ProcessingId.S3_OLCI_L1, ProcessingId.S3_OLCI_L2])
+async def test_shared_temporary_settings_are_loaded_and_forwarded(mocker, processing_id):
+    """The exact payload keys in Prefect defaults reach the generic processing flow."""
+    raw_settings = PROCESSOR_SETTINGS | {
+        "temporary__folder": "/mnt/client",
+        "temporary__folder_local": "/mnt/worker",
+        "triggering__temporary_shared": True,
+    }
+    _patch_settings(mocker, raw_settings)
+    settings = await dpr.load_processor_settings(processing_id, FLOW_ENV)
+    dpr_processing, _ = _patch_dpr_flow(mocker)
+
+    await dpr.call_dpr_flow(ENV_ARGS, settings, INPUT_PRODUCTS, EXTERNAL_VARIABLES, WorkflowType.SYSTEMATIC)
+
+    dpr_input = dpr_processing.call_args.args[0]
+    assert dpr_input.temporary_folder == "/mnt/client"
+    assert dpr_input.temporary_folder_local == "/mnt/worker"
+    assert dpr_input.temporary_shared is True
+
+
+async def test_call_dpr_flow_explicit_temporary_arguments_override_defaults(mocker):
+    """Explicit arguments, including False, override processor defaults."""
+    dpr_processing, _ = _patch_dpr_flow(mocker)
+    settings = processor_settings(
+        temporary__folder="/configured/client",
+        temporary__folder_local="/configured/worker",
+        triggering__temporary_shared=True,
+    )
+    await dpr.call_dpr_flow(
+        ENV_ARGS,
+        settings,
+        INPUT_PRODUCTS,
+        EXTERNAL_VARIABLES,
+        WorkflowType.ON_DEMAND,
+        temporary_folder="/override/client",
+        temporary_folder_local="/override/worker",
+        temporary_shared=False,
+    )
+    dpr_input = dpr_processing.call_args.args[0]
+    assert dpr_input.temporary_folder == "/override/client"
+    assert dpr_input.temporary_folder_local == "/override/worker"
+    assert dpr_input.temporary_shared is False
+
+
+async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, flow_env, _mock_os_env):
+    """Values loaded from a Prefect variable appear unchanged in the generated payload."""
+    raw_settings = PROCESSOR_SETTINGS | {
+        "temporary__folder": "/mnt/client",
+        "temporary__folder_local": "/mnt/worker",
+        "triggering__temporary_shared": True,
+    }
+    _patch_settings(mocker, raw_settings)
+    settings = await dpr.load_processor_settings(ProcessingId.S3_OLCI_L1, FLOW_ENV)
+    processing, _ = _patch_dpr_flow(mocker)
+    await dpr.call_dpr_flow(ENV_ARGS, settings, INPUT_PRODUCTS, EXTERNAL_VARIABLES, WorkflowType.SYSTEMATIC)
+    dpr_input = processing.call_args.args[0]
+
+    mocker.patch("rs_workflows.payload_generator.StorageConfig", return_value=MagicMock(default_adfs_storage="s3"))
+    mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
+    mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
+    mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
+    mocker.patch("rs_workflows.payload_generator.Secret.load", return_value=MagicMock())
+    payload = generate_payload.fn(flow_env=flow_env, unit_list=[sample_unit], adfs=[], dpr_process_in=dpr_input)
+
+    general = payload.dump()["general_configuration"]
+    assert general["temporary__folder"] == "/mnt/client"
+    assert general["temporary__folder_local"] == "/mnt/worker"
+    assert general["triggering__temporary_shared"] is True

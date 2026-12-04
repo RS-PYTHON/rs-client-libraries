@@ -88,6 +88,12 @@ class ProcessorSettings(BaseModel):
     priority: Priority
     processing_mode: list[ProcessingMode]
     dask_cluster_name: str = Field(description="Label of the Dask cluster where the processor runs.")
+    temporary__folder: str | None = Field(default=None, description="Temporary folder path on the client.")
+    temporary__folder_local: str | None = Field(default=None, description="Temporary folder path on Dask workers.")
+    triggering__temporary_shared: bool = Field(
+        default=False,
+        description="Whether the temporary folder is shared with the Dask workers.",
+    )
     auxiliary_product_to_collection_identifier: list[AuxiliaryProductMapping]
     generated_product_to_collection_identifier: list[FlowGeneratedProduct]
     input_collections: list[str] = Field(default=[], description="Catalog collections of the input products.")
@@ -220,7 +226,7 @@ async def call_dpr_flow(
     pipeline: str | None = None,
     dask_task_timeout: int | None = None,
     temporary_folder: str | None = None,
-    temporary_shared: bool = False,
+    temporary_shared: bool | None = None,
     temporary_folder_local: str | None = None,
 ) -> list[dict[str, Any]]:
     """
@@ -263,9 +269,11 @@ async def call_dpr_flow(
         generated_product_to_collection_identifier=settings.generated_product_to_collection_identifier,
         auxiliary_product_to_collection_identifier=settings.auxiliary_product_to_collection_identifier,
         dask_task_timeout=dask_task_timeout,
-        temporary_folder=temporary_folder,
-        temporary_shared=temporary_shared,
-        temporary_folder_local=temporary_folder_local,
+        temporary_folder=temporary_folder if temporary_folder is not None else settings.temporary__folder,
+        temporary_shared=temporary_shared if temporary_shared is not None else settings.triggering__temporary_shared,
+        temporary_folder_local=(
+            temporary_folder_local if temporary_folder_local is not None else settings.temporary__folder_local
+        ),
         processing_mode=settings.processing_mode,
         **external_variables,
     )

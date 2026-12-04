@@ -127,10 +127,26 @@ JSON schema:
 | `priority` | Yes | `low`, `medium` or `high`. |
 | `processing_mode` | Yes | List of processing modes, e.g. `["always"]`. |
 | `dask_cluster_name` | Yes | Label of the Dask cluster of the processor. |
+| `temporary__folder` | No | Temporary folder path on the processing client. |
+| `temporary__folder_local` | No | Temporary folder path on the Dask workers and scheduler. |
+| `triggering__temporary_shared` | No | Whether the temporary folder is shared with the workers; defaults to `false`. |
 | `auxiliary_product_to_collection_identifier` | Yes | ADFs to stage, see [Auxiliary files](#auxiliary-files). |
 | `generated_product_to_collection_identifier` | Yes | Where to publish the generated products, see [Generated products](#generated-products). |
 | `input_collections` | For the Level-0 processings | Catalog collections where the flows search their input products: the staged sessions for the Level-0 processings, the SLCs for the Sentinel-1 ARD processing, where it is optional (default: `s01sewslc`, `s01siwslc`, `s01ssmslc`). |
 | `cadip_collections` | For the Level-0 processings | Collections of the CADIP stations where a session absent from the catalog is searched, to stage it. |
+
+To configure a shared disk, add the following settings to each applicable processor's Prefect variable:
+
+```json
+{
+  "triggering__temporary_shared": true,
+  "temporary__folder": "/mnt/share/ads-01",
+  "temporary__folder_local": "/mnt/share/ads-01"
+}
+```
+
+Use the actual client and worker mount paths for the deployment; they may differ. Explicit temporary arguments
+supplied by a flow take precedence over these defaults.
 
 For example, `s3l1olci-default-setting`:
 

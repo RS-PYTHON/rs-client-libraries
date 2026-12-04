@@ -58,6 +58,20 @@
             "type": "string",
             "minLength": 1
         },
+        "temporary__folder": {
+            "description": "Temporary folder path on the processing client",
+            "type": "string",
+            "minLength": 1
+        },
+        "temporary__folder_local": {
+            "description": "Temporary folder path on the Dask workers and scheduler",
+            "type": "string",
+            "minLength": 1
+        },
+        "triggering__temporary_shared": {
+            "description": "Whether the temporary folder is shared with the Dask workers",
+            "type": "boolean"
+        },
         "auxiliary_product_to_collection_identifier": {
             "type": "array",
             "items": {
