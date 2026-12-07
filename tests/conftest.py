@@ -257,12 +257,6 @@ def clear_caches():
     StacBase.get_collection.cache_clear()  # pylint:disable=no-member
 
 
-# @pytest.fixture(scope="function", autouse=True)
-# def storage_access_check(mocker):
-#     """The payload generation checks the S3 access of the processor: consider that it is granted by default."""
-#     return mocker.patch("rs_workflows.payload_generator.check_storage_access")
-
-
 @pytest.fixture(scope="function", name="mocked_s3")
 def _mocked_s3(monkeypatch):
     """Return a mocked S3 client."""
