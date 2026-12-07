@@ -498,6 +498,12 @@ class DprProcessIn(BaseModel):
         description="Temporary folder path",
     )
 
+    temporary_folder_local: str | None = Field(
+        default=None,
+        title="Temporary folder on workers",
+        description="Temporary folder path on the Dask workers and scheduler",
+    )
+
     triggering__stage_s3_outputs: bool = Field(
         default=True,
         title="Stage S3 Outputs",
