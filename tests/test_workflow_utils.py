@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pystac import Asset, Item
+from pystac import Asset, Item, ItemCollection
 
 from rs_workflows.utils import utils as workflow_utils
 
@@ -321,3 +321,79 @@ async def test_asset_unzip_decompress_updates_supported_assets(monkeypatch, mock
     assert updated.assets["data"].href == "s3://bucket/path/data/"
     assert updated.assets["bundle"].href == "s3://bucket/path/bundle/"
     assert updated.assets["raw.bin"].href == "s3://bucket/path/raw.bin"
+
+
+@pytest.mark.parametrize(
+    "href, archived",
+    [
+        ("s3://bucket/path/data.zip", True),
+        ("s3://bucket/path/DATA.ZIP", True),
+        ("s3://bucket/path/data.tar", True),
+        ("s3://bucket/path/DATA.TAR", True),
+        ("s3://bucket/path/data.tgz", True),
+        ("s3://bucket/path/S2C_OPER_GIP_TILPAR_MPC__20240729T000001_V20240904T000000_21000101T000000_B00.TGZ", True),
+        ("s3://bucket/path/data.tar.gz", True),
+        ("s3://bucket/path/DATA.Tar.Gz", True),
+        ("s3://bucket/path/data.kml", False),
+        ("s3://bucket/path/data.gz", False),
+    ],
+)
+def test_get_archived_item_indexes_is_case_insensitive(href, archived):
+    """Test archived assets are detected whatever the case of their suffix."""
+    plain_item = Item(id="plain", geometry=None, bbox=None, datetime=datetime.now(UTC), properties={})
+    plain_item.add_asset("plain.bin", Asset(href="s3://bucket/path/plain.bin"))
+    item = Item(id="item", geometry=None, bbox=None, datetime=datetime.now(UTC), properties={})
+    item.add_asset(Path(href).name, Asset(href=href))
+
+    indexes = workflow_utils.get_archived_item_indexes(ItemCollection([plain_item, item]))
+
+    assert indexes == ([1] if archived else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asset_name, is_zip",
+    [("DATA.ZIP", True), ("Data.Zip", True), ("FILE.TGZ", False), ("FILE.TAR", False), ("FILE.TAR.GZ", False)],
+)
+async def test_process_asset_uppercase_suffix(monkeypatch, mock_workflow_utils_logger, asset_name, is_zip):
+    """Test uppercase archive suffixes are accepted and routed to the right extractor."""
+
+    def fake_extract(_archive_path, extract_to):
+        (Path(extract_to) / "file").write_text("content")
+
+    extract_zip_mock = MagicMock(side_effect=fake_extract)
+    extract_tar_mock = MagicMock(side_effect=fake_extract)
+
+    monkeypatch.setattr(workflow_utils, "s3_download_file", AsyncMock())
+    monkeypatch.setattr(workflow_utils, "s3_delete", MagicMock())
+    monkeypatch.setattr(workflow_utils, "extract_zip", extract_zip_mock)
+    monkeypatch.setattr(workflow_utils, "extract_tar", extract_tar_mock)
+    monkeypatch.setattr(workflow_utils, "recursive_extract", MagicMock(return_value=0))
+    monkeypatch.setattr(workflow_utils, "normalize_extract_dir", MagicMock(side_effect=lambda path: path))
+    monkeypatch.setattr(workflow_utils, "s3_upload_dir", AsyncMock())
+    monkeypatch.setattr(workflow_utils, "get_upload_prefix", MagicMock(return_value="s3://bucket/path/"))
+
+    result = await workflow_utils.process_asset(f"s3://bucket/path/{asset_name}", asset_name)
+
+    assert result == "s3://bucket/path/file"
+    assert extract_zip_mock.call_count == int(is_zip)
+    assert extract_tar_mock.call_count == int(not is_zip)
+
+
+@pytest.mark.asyncio
+async def test_asset_unzip_decompress_updates_uppercase_assets(monkeypatch, mock_workflow_utils_logger):
+    """Test asset hrefs and names are updated for uppercase archive suffixes."""
+    item = Item(id="item-1", geometry=None, bbox=None, datetime=datetime.now(UTC), properties={})
+    item.add_asset("TILES.TGZ", Asset(href="s3://bucket/path/TILES.TGZ"))
+    item.add_asset("DATA.ZIP", Asset(href="s3://bucket/path/DATA.ZIP"))
+    item.add_asset("RAW.BIN", Asset(href="s3://bucket/path/RAW.BIN"))
+
+    process_asset_mock = AsyncMock(side_effect=["s3://bucket/path/TILES/tiles.kml", "s3://bucket/path/DATA/"])
+    monkeypatch.setattr(workflow_utils, "process_asset", process_asset_mock)
+
+    updated = await workflow_utils.asset_unzip_decompress.fn(item)
+
+    assert sorted(updated.assets.keys()) == ["DATA", "RAW.BIN", "TILES"]
+    assert updated.assets["TILES"].href == "s3://bucket/path/TILES/tiles.kml"
+    assert updated.assets["DATA"].href == "s3://bucket/path/DATA/"
+    assert updated.assets["RAW.BIN"].href == "s3://bucket/path/RAW.BIN"
