@@ -179,14 +179,15 @@ def get_archived_item_indexes(item_collection) -> list[int]:
     """
     Return the indexes of staged items that still reference archive assets.
 
-    Only items whose asset hrefs end with one of the known archive suffixes need
-    the extra unzip/decompress normalization step. Returning indexes instead of
+    Only items whose asset hrefs end with one of the known archive suffixes
+    (case-insensitive, e.g. CDSE delivers ``.TGZ`` files) need the extra
+    unzip/decompress normalization step. Returning indexes instead of
     copying items allows the caller to update the existing collection in place
     after normalization completes.
     """
     archived_indexes = []
     for idx, stac_item in enumerate(item_collection.items):
-        if any(asset.href.endswith(ARCHIVE_SUFFIXES) for asset in stac_item.assets.values()):
+        if any(asset.href.lower().endswith(ARCHIVE_SUFFIXES) for asset in stac_item.assets.values()):
             archived_indexes.append(idx)
     return archived_indexes
 
@@ -256,7 +257,7 @@ async def download_and_extract_assets_task(
                 await s3_download_file(item_asset.href, tmp_path)
 
                 # extract or move to destination
-                if item_asset.href.lower().endswith((".zip", ".tar", ".tgz", ".tar.gz")):
+                if item_asset.href.lower().endswith(ARCHIVE_SUFFIXES):
                     logger.info(f"Extracting {item_asset.href} to {extract_to}")
                     if item_asset.href.lower().endswith(".zip"):
                         extract_zip(tmp_path, extract_to)

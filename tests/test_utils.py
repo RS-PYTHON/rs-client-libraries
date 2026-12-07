@@ -396,6 +396,9 @@ def test_strip_archive_suffix():
     assert strip_archive_suffix("file.tgz") == "file"
     assert strip_archive_suffix("file.TGZ") == "file"
     assert strip_archive_suffix("file.tar.gz") == "file"
+    assert strip_archive_suffix("FILE.ZIP") == "FILE"
+    assert strip_archive_suffix("FILE.TAR") == "FILE"
+    assert strip_archive_suffix("FILE.TAR.GZ") == "FILE"
     assert strip_archive_suffix("file.raw") == "file.raw"
 
 
@@ -440,6 +443,23 @@ def test_recursive_extract_processes_nested_archives(tmp_path, mock_utils_logger
     assert recursive_extract(tmp_path) == 1
     assert (outer_dir / "payload.txt").read_text() == "ok"
     assert not inner_tar.exists()
+
+
+@pytest.mark.parametrize("nested_name, mode", [("INNER.TAR", "w"), ("INNER.TGZ", "w:gz"), ("Inner.Tar.Gz", "w:gz")])
+def test_recursive_extract_processes_uppercase_nested_archives(tmp_path, mock_utils_logger, nested_name, mode):
+    """Test recursive extraction handles nested archives whatever the case of their suffix."""
+    outer_dir = tmp_path / "folder"
+    outer_dir.mkdir()
+    inner_archive = outer_dir / nested_name
+    payload = tmp_path / "payload.txt"
+    payload.write_text("ok")
+
+    with tarfile.open(inner_archive, mode) as archive:
+        archive.add(payload, arcname="payload.txt")
+
+    assert recursive_extract(outer_dir) == 1
+    assert (outer_dir / "payload.txt").read_text() == "ok"
+    assert not inner_archive.exists()
 
 
 def test_normalize_extract_dir(tmp_path, mock_utils_logger):
