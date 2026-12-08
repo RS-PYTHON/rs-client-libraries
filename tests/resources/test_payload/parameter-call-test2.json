@@ -52,6 +52,11 @@
         {
             "product_type": "MPL_ORBSCT",
             "collection_name": "oper_mpl_orbsct"
+        },
+        {
+            "product_type": "*",
+            "collection_name": "copernicus-dem",
+            "source": "earthdatahub"
         }
     ],
     "generated_product_to_collection_identifier": [

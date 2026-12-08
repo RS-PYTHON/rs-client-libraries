@@ -157,6 +157,33 @@ async def test_auxip_staging_returns_early_when_search_is_empty(monkeypatch, moc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", [AuxiliarySource.CATALOG, AuxiliarySource.EARTHDATAHUB])
+async def test_aux_staging_skips_staging_for_items_read_from_their_source(
+    monkeypatch,
+    mocker,
+    mock_auxip_logger,
+    source,
+):
+    """Test the catalog and EarthDataHub items are returned without being staged."""
+    env = FlowEnvArgs(owner_id="me")
+    found = ItemCollection([Item(id="GLO-30", geometry=None, bbox=None, datetime=datetime.now(UTC), properties={})])
+    flow_env = mocker.Mock()
+    flow_env.start_span.return_value = nullcontext()
+    flow_env.serialize.return_value = {"owner_id": "me"}
+    monkeypatch.setattr(aux_flow, "FlowEnv", lambda env: flow_env)
+    search_stub = _TaskStub(found)
+    monkeypatch.setattr(aux_flow, "search_task", search_stub)
+    staging_stub = _TaskStub({})
+    monkeypatch.setattr(aux_flow, "staging_task", staging_stub)
+
+    result = await aux_flow.aux_staging.fn(env, {"filter": {}}, "collection", source=source)
+
+    assert result == (True, found)
+    assert search_stub.submit_calls[0][1]["source"] == source
+    assert not staging_stub.submit_calls
+
+
+@pytest.mark.asyncio
 async def test_auxip_staging_success(monkeypatch, mocker, mock_auxip_logger):
     """Test AUXIP staging returns staged catalog items and creates artifact on success."""
     env = FlowEnvArgs(owner_id="me")

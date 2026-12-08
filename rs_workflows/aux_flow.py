@@ -136,9 +136,10 @@ async def aux_staging(
             logger.info("Nothing to stage: AUX search with given filter returned empty result.")
             return True, None
 
-        # Catalog results are already staged items, so pass them directly to the next processing step.
-        if source == AuxiliarySource.CATALOG:
-            logger.info("AUX items found in catalog; skipping staging.")
+        # Catalog results are already staged items, and the processor reads the EarthDataHub items (e.g. the
+        # Copernicus DEM) directly from the EarthDataHub, so pass them directly to the next processing step.
+        if source in (AuxiliarySource.CATALOG, AuxiliarySource.EARTHDATAHUB):
+            logger.info(f"AUX items found in {source.value}; skipping staging.")
             return True, aux_items
 
         # Stage AUX items

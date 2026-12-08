@@ -95,7 +95,9 @@ to search the files (`source`) and in which catalog collection to stage them:
 
 - `source` is `auxip` (default), `catalog`, `prip`, `cadip`, `cdse` or `earthdatahub`. With `catalog`, the files
   are already in the catalog (e.g. ADFs converted to Zarr by the [conversion flows](../flows/common-flows.md#conversion-flows))
-  and are not staged again,
+  and are not staged again. With `earthdatahub`, the files are searched in the
+  [EarthDataHub](https://earthdatahub.destine.eu/) and are not staged: the processor reads them from there, e.g. the
+  Copernicus DEM (`DEM` ADF of the S1 ARD and S3 OLCI L1 task tables), and `collection_name` is not used,
 - `product_type` can be `*` for all the other product types,
 - if a product type is not mapped and there is no `*`, the collection `<satellite>-aux-<product_type>` is used with
   the `auxip` source,
