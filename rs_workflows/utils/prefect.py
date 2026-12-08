@@ -91,3 +91,25 @@ async def update_prefect_variable(variable_name: str, updates: dict[str, Any]) -
 
     logger.info("Verified Prefect variable %s update for keys=%s", variable_name, sorted(updates))
     return saved_value
+
+
+async def get_or_create_prefect_variable(
+    variable_name: str,
+    default: Any,
+    tags: list[str] | None = None,
+) -> Any:
+    """
+    Return the value of a Prefect variable, after creating it with a default value if it doesn't exist.
+    An existing variable is never modified.
+
+    Args:
+        variable_name: Name of the Prefect variable.
+        default: Value of the variable if it doesn't exist.
+        tags: Tags of the variable if it doesn't exist.
+    """
+    value = await cast(Awaitable[Any], Variable.get(variable_name))
+    if value is not None:
+        return value
+    get_logger().info("Create the Prefect variable %s", variable_name)
+    await cast(Awaitable[Any], Variable.set(variable_name, default, tags=tags))
+    return default

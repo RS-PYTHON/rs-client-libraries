@@ -46,6 +46,7 @@ from rs_workflows.payload_generator import (
 )
 from rs_workflows.utils.catalog import get_catalog_items
 from rs_workflows.utils.dpr import ProcessingId, call_dpr_flow, load_processor_settings
+from rs_workflows.utils.stac import TRACK_PROPERTIES
 
 # Pipelines of the nominal on-demand flow
 S1ArdPipeline = Literal["SLC__1_CSL__1", "SLC__1_GSL__1", "SLC__1_NRB__1"]
@@ -259,9 +260,8 @@ def _reference_db_filter(slc_items: list[Item]) -> dict:
     Raises:
         ValueError: If the SLCs have no relative orbit, or are not on the same track.
     """
-    track_properties = ("sar:instrument_mode", "sat:relative_orbit", "sat:orbit_state")
     args: list[dict] = [{"op": "=", "args": [{"property": "product:type"}, REFERENCE_DB_PRODUCT_TYPE]}]
-    for key in track_properties:
+    for key in TRACK_PROPERTIES:
         values = {item.properties.get(key) for item in slc_items}
         if len(values) != 1:
             raise ValueError(f"❌ The SLCs are not on the same track, they have several {key!r} values: {values}")

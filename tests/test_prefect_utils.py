@@ -19,8 +19,10 @@ import os
 import socket
 import tempfile
 from contextlib import suppress
+from datetime import timedelta
 from importlib import reload
 from unittest.mock import AsyncMock, Mock, mock_open, patch
+from uuid import uuid4
 
 import anyio
 import pytest
@@ -28,10 +30,18 @@ import requests
 import responses
 from prefect.blocks.system import Secret
 from prefect.exceptions import ObjectNotFound
+from prefect.states import Completed, Failed, Running, Scheduled
 from prefect_aws import S3Bucket
 
 from rs_client.osam_client import BucketCredentials
 from rs_common import prefect_utils
+from tests.conftest import (
+    MOCKED_BUCKET,
+    S3_ACCESSKEY,
+    S3_ENDPOINT,
+    S3_REGION,
+    S3_SECRETKEY,
+)
 
 OWNER_ID = "OWNER_ID"
 
@@ -468,3 +478,119 @@ async def test_s3_upload_dir_bounded_failure(tmp_path, mocker):
 
     with pytest.raises(RuntimeError, match="S3 upload failed"):
         await prefect_utils.s3_upload_dir(tmp_path, "s3://test-bucket/output", max_concurrency=2)
+
+
+async def test_read_owner_env_vars(mocker):
+    """The env vars are read from the secret block of the owner, without updating os.environ."""
+    secret = Mock()
+    secret.get.return_value = {"RSPY_APIKEY": "owner-api-key"}
+    secret_load = mocker.patch.object(prefect_utils.Secret, "load", new=AsyncMock(return_value=secret))
+
+    assert await prefect_utils.read_owner_env_vars("Copernicus") == {"RSPY_APIKEY": "owner-api-key"}
+    secret_load.assert_awaited_once_with("env-vars-copernicus")
+    assert os.environ.get("RSPY_APIKEY") != "owner-api-key"
+
+
+async def test_get_owner_rs_client(mocker, monkeypatch):
+    """The RsClient is authenticated with the API key of the owner."""
+    monkeypatch.setenv("RSPY_WEBSITE", "https://rs-server")
+    mocker.patch.object(
+        prefect_utils,
+        "read_owner_env_vars",
+        new=AsyncMock(return_value={"RSPY_APIKEY": "owner-api-key"}),
+    )
+    rs_client = mocker.patch.object(prefect_utils, "RsClient")
+
+    assert await prefect_utils.get_owner_rs_client("copernicus") is rs_client.return_value
+    rs_client.assert_called_once_with(
+        "https://rs-server",
+        rs_server_api_key="owner-api-key",
+        owner_id="copernicus",
+        logger=None,
+    )
+
+    await prefect_utils.get_owner_rs_client("copernicus", "https://other")
+    assert rs_client.call_args.args == ("https://other",)
+
+
+def test_flow_run_url(monkeypatch):
+    """The URL of a flow run is built from the Prefect UI URL."""
+    monkeypatch.setenv("RSPY_PREFECT_URL", "https://prefect/")
+    assert prefect_utils.flow_run_url("1234") == "https://prefect/runs/flow-run/1234"
+
+
+def _mock_flow_runs(mocker, *states):
+    """Mock the Prefect client to return a flow run in each given state, one after the other."""
+    flow_runs = [Mock(state=state, state_name=state.name) for state in states]
+    client = Mock()
+    client.read_flow_run = AsyncMock(side_effect=flow_runs)
+    context = Mock()
+    context.__aenter__ = AsyncMock(return_value=client)
+    context.__aexit__ = AsyncMock(return_value=None)
+    mocker.patch.object(prefect_utils, "get_client", return_value=context)
+    return client
+
+
+async def test_wait_flow_run_completed(mocker, monkeypatch):
+    """Wait for the end of a flow run until it is completed."""
+    monkeypatch.setenv("RSPY_PREFECT_URL", "https://prefect")
+    client = _mock_flow_runs(mocker, Scheduled(), Running(), Running(), Completed())
+
+    flow_run_id = uuid4()
+    flow_run = await prefect_utils.wait_flow_run(str(flow_run_id), "My flow run", poll_interval=timedelta(0))
+
+    assert flow_run.state.is_completed()
+    assert client.read_flow_run.await_count == 4
+    client.read_flow_run.assert_awaited_with(flow_run_id)
+
+
+async def test_wait_flow_run_failed(mocker, monkeypatch):
+    """Raise an error if the flow run is not completed."""
+    monkeypatch.setenv("RSPY_PREFECT_URL", "https://prefect")
+    _mock_flow_runs(mocker, Running(), Failed())
+
+    flow_run_id = uuid4()
+    with pytest.raises(
+        RuntimeError,
+        match=f"My flow run ended in the 'Failed' state: https://prefect/runs/flow-run/{flow_run_id}",
+    ):
+        await prefect_utils.wait_flow_run(flow_run_id, "My flow run", poll_interval=timedelta(0))
+
+
+@pytest.mark.parametrize("expected_bucket_owner", [None, "123456789012"])
+def test_s3_upload_from_url(mocked_s3, expected_bucket_owner):
+    """The file is streamed from the HTTP server to the bucket, with the given S3 credentials."""
+    content = b"<kml>tiles</kml>" * 1000
+    url = "https://server/files/tiles.kml"
+    responses.get(url, body=content)
+    s3_env = {
+        "S3_ENDPOINT": S3_ENDPOINT,
+        "S3_ACCESSKEY": S3_ACCESSKEY,
+        "S3_SECRETKEY": S3_SECRETKEY,
+        "S3_REGION": S3_REGION,
+    }
+    with patch.object(prefect_utils.boto3, "client", wraps=prefect_utils.boto3.client) as boto3_client:
+        size = prefect_utils.s3_upload_from_url(
+            url,
+            f"s3://{MOCKED_BUCKET}/owner/collection/tiles.kml",
+            s3_env=s3_env,
+            content_type="application/vnd.google-earth.kml+xml",
+            expected_bucket_owner=expected_bucket_owner,
+        )
+    assert boto3_client.call_args.kwargs["endpoint_url"] == S3_ENDPOINT
+
+    assert size == len(content)
+    uploaded = mocked_s3.get_object(Bucket=MOCKED_BUCKET, Key="owner/collection/tiles.kml")
+    assert uploaded["Body"].read() == content
+    assert uploaded["ContentType"] == "application/vnd.google-earth.kml+xml"
+
+
+def test_s3_upload_from_url_errors(mocked_s3):  # pylint: disable=unused-argument
+    """Raise an error for an invalid S3 path, or if the HTTP server returns an error."""
+    with pytest.raises(ValueError, match="Invalid S3 path"):
+        prefect_utils.s3_upload_from_url("https://server/file", f"s3://{MOCKED_BUCKET}")
+
+    url = "https://server/missing"
+    responses.get(url, status=404)
+    with pytest.raises(requests.HTTPError):
+        prefect_utils.s3_upload_from_url(url, f"s3://{MOCKED_BUCKET}/file")

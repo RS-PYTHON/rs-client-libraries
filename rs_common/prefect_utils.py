@@ -25,16 +25,20 @@ import os
 import re
 import socket
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Any
 from uuid import UUID
 
 import anyio
+import boto3
 import requests
+from botocore.client import Config
 from fastapi.concurrency import run_in_threadpool
 from prefect.blocks.system import Secret
 from prefect.client.orchestration import get_client
+from prefect.client.schemas.objects import FlowRun
 from prefect.exceptions import ObjectNotFound
 from prefect.utilities.asyncutils import sync_compatible
 from prefect.variables import Variable
@@ -43,6 +47,7 @@ from prefect_aws.client_parameters import AwsClientParameters
 from pydantic import SecretStr
 
 from rs_client.osam_client import BucketCredentials, OsamClient
+from rs_client.rs_client import RsClient
 from rs_common.logging import Logging
 from rs_common.utils import env_bool
 
@@ -362,6 +367,73 @@ async def read_prefect_blocks(any_owner_id: str | None = None):
     init_global_env(any_owner_id)
 
 
+async def read_owner_env_vars(any_owner_id: str) -> dict[str, str]:
+    """
+    Return the env vars of the Prefect secret block of an owner ('env-vars-<owner>'), without updating os.environ.
+
+    Use it e.g. from a notebook to act as another owner than your login, with its API key ('RSPY_APIKEY') and its
+    S3 credentials ('S3_*'), see get_owner_rs_client and s3_upload_from_url.
+
+    Args:
+        any_owner_id: Owner of the secret block.
+    """
+    return (await Secret.load(format_env_user(BLOCK_NAME_ENV_USER, any_owner_id))).get()
+
+
+async def get_owner_rs_client(any_owner_id: str, rs_server_href: str | None = None) -> RsClient:
+    """
+    Return a RsClient authenticated with the API key of an owner, read from its Prefect secret block
+    ('RSPY_APIKEY' env var of 'env-vars-<owner>'), e.g. to create the collections of this owner, which only it can do.
+
+    Args:
+        any_owner_id: Owner of the API key.
+        rs_server_href: RS-Server URL. Default: 'RSPY_WEBSITE' env var.
+    """
+    env_vars = await read_owner_env_vars(any_owner_id)
+    return RsClient(
+        rs_server_href or os.environ["RSPY_WEBSITE"],
+        rs_server_api_key=env_vars["RSPY_APIKEY"],
+        owner_id=any_owner_id,
+        logger=None,
+    )
+
+
+def flow_run_url(flow_run_id: str | UUID) -> str:
+    """Return the URL of a flow run in the Prefect UI, from the 'RSPY_PREFECT_URL' env var."""
+    return f"{os.environ['RSPY_PREFECT_URL'].rstrip('/')}/runs/flow-run/{flow_run_id}"
+
+
+async def wait_flow_run(
+    flow_run_id: str | UUID,
+    description: str,
+    poll_interval: timedelta = timedelta(minutes=1),
+) -> FlowRun:
+    """
+    Wait for the end of a Prefect flow run, log its state changes, and return it.
+
+    Args:
+        flow_run_id: ID of the flow run.
+        description: Description of the flow run, written in the logs and in the error message.
+        poll_interval: Delay between two reads of the flow run state.
+
+    Raises:
+        RuntimeError: If the flow run is not completed (failed, crashed, cancelled...).
+    """
+    state_name = None
+    async with get_client() as client:
+        while True:
+            flow_run = await client.read_flow_run(UUID(str(flow_run_id)))
+            if flow_run.state_name != state_name:
+                state_name = flow_run.state_name
+                logger.info(f"{description}: {state_name}")
+            if flow_run.state and flow_run.state.is_final():
+                break
+            await asyncio.sleep(poll_interval.total_seconds())
+    if not (flow_run.state and flow_run.state.is_completed()):
+        raise RuntimeError(f"{description} ended in the {state_name!r} state: {flow_run_url(flow_run_id)}")
+    return flow_run
+
+
 def read_artifact(http_session: requests.Session, flow_run_id: str | UUID, artifact_key: str) -> Any:
     """
     Read artifact value.
@@ -529,6 +601,59 @@ async def s3_upload_bytes(data: bytes, s3_path: str, **upload_kwargs: dict[str, 
     """Upload in-memory bytes straight to the S3 bucket, without writing a temporary file."""
     s3_bucket, to_path = get_s3_bucket(s3_path)
     return await s3_bucket.aupload_from_file_object(io.BytesIO(data), to_path, **upload_kwargs)
+
+
+def s3_upload_from_url(  # pylint: disable=too-many-arguments
+    url: str,
+    s3_path: str,
+    *,
+    s3_env: dict[str, str] | None = None,
+    content_type: str | None = None,
+    expected_bucket_owner: str | None = None,
+    timeout: int = 300,
+) -> int:
+    """
+    Stream a file from a HTTP server to a S3 bucket, without writing it on the disk, and return its size.
+
+    Use it to publish in the catalog a file that is not available in a STAC catalog, so that cannot be staged,
+    only by a HTTP link.
+
+    Args:
+        url: URL of the file.
+        s3_path: S3 path of the uploaded file: s3://<bucket>/<key>
+        s3_env: S3 credentials: 'S3_ENDPOINT', 'S3_ACCESSKEY', 'S3_SECRETKEY' and 'S3_REGION' values, e.g. those of
+            another owner read with read_owner_env_vars. Default: the env vars.
+        content_type: Content type of the uploaded file.
+        expected_bucket_owner: Expected owner (account ID) of the bucket, checked by the object storage.
+        timeout: Timeout of the HTTP request, in seconds.
+
+    Returns:
+        The size of the uploaded file, in bytes.
+    """
+    s3_env = s3_env if s3_env is not None else dict(os.environ)
+    bucket, _, key = s3_path.removeprefix("s3://").removeprefix("S3://").partition("/")
+    if not bucket or not key:
+        raise ValueError(f"Invalid S3 path: {s3_path!r}")
+    s3_client = boto3.client(
+        "s3",
+        endpoint_url=s3_env["S3_ENDPOINT"],
+        aws_access_key_id=s3_env["S3_ACCESSKEY"],
+        aws_secret_access_key=s3_env["S3_SECRETKEY"],
+        region_name=s3_env["S3_REGION"],
+        config=Config(signature_version="s3v4"),
+    )
+    bucket_owner = {"ExpectedBucketOwner": expected_bucket_owner} if expected_bucket_owner else {}
+    extra_args = {**bucket_owner, **({"ContentType": content_type} if content_type else {})}
+
+    logger.info(f"Upload {url} to {s3_path}")
+    with requests.get(url, stream=True, timeout=timeout) as response:
+        response.raise_for_status()
+        # Decompress the content if the server compressed it (Content-Encoding)
+        response.raw.decode_content = True
+        s3_client.upload_fileobj(response.raw, bucket, key, ExtraArgs=extra_args or None)
+    size = s3_client.head_object(Bucket=bucket, Key=key, **bucket_owner)["ContentLength"]
+    logger.info(f"Uploaded {size} bytes to {s3_path}")
+    return size
 
 
 @sync_compatible
