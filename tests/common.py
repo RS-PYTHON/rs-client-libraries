@@ -14,9 +14,15 @@
 
 """Common code for the pytests."""
 
+import base64
+import io
+import re
 from importlib import import_module
 from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+from PIL import Image
 
 from rs_workflows.utils import dask, dpr
 from rs_workflows.utils.dpr import ProcessorSettings
@@ -208,3 +214,14 @@ def import_with_runner_only_mocks(*module_names: str) -> list[ModuleType]:
     with patch.dict("sys.modules", {name: MagicMock() for name in RUNNER_ONLY_MODULES}):
         # Resolve through sys.modules: restoring patch.dict can leave stale package attributes.
         return [import_module(name) for name in module_names]
+
+
+def quicklook_artifact_image(artifact: AsyncMock) -> np.ndarray:
+    """Return the pixels of the PNG image embedded as a data URI in the quicklook Prefect artifact."""
+    artifact.assert_awaited_once()
+    assert artifact.await_args is not None
+    match = re.search(r"!\[[^]]*\]\(data:image/png;base64,([^)]+)\)", artifact.await_args.kwargs["markdown"])
+    assert match, "The artifact has no embedded PNG image"
+    with Image.open(io.BytesIO(base64.b64decode(match.group(1)))) as image:
+        assert image.mode == "RGBA"
+        return np.asarray(image)
