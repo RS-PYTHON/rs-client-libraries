@@ -72,7 +72,7 @@ The flows are:
 |---|---|---|
 | `process-s1-ard-reference` | `slc`, `env_args`, `verbose` | Run once on a master SLC to generate the `REFERENCE_DB` used by the nominal flow, with the `ARD_REFERENCE_PIPELINE` pipeline. |
 | `process-s1-ard` | `slcs`, `reference_date`, `env_args`, `pipeline`, `reference_db`, `verbose` | Nominal on-demand ARD processing of SLCs, with the given `pipeline` (`SLC__1_CSL__1`, `SLC__1_GSL__1` or `SLC__1_NRB__1`), or by default the pipeline of the settings. With a `reference_date`, the date of the master SLC, in single shot mode. Without `reference_date`, with the `REFERENCE_DB` of the catalog, see below. Then requests the quicklooks of the generated products, see [Quicklooks](#quicklooks). |
-| `generate-s1-ard-quicklooks` | `owner_id`, `published_items` | Generate a quicklook of each CSL, GSL or NRB product, as a PNG image and a georeferenced [Cloud Optimized GeoTIFF](https://cogeo.org/), upload them next to the product and add them as `thumbnail` assets of its STAC item, see [Quicklooks](#quicklooks). |
+| `generate-s1-ard-quicklooks` | `owner_id`, `published_items` | Generate a quicklook of each CSL, GSL or NRB product, as a PNG image and a georeferenced [Cloud Optimized GeoTIFF](https://cogeo.org/), upload them next to the product, add them as `thumbnail` assets of its STAC item and to the artifacts of the run, see [Quicklooks](#quicklooks). |
 
 - `slc` and `slcs` are STAC item identifiers of the SLC products, searched in the `input_collections` of the
   settings (default: `s01sewslc`, `s01siwslc`, `s01ssmslc`). All the SLCs must share the same
@@ -163,6 +163,11 @@ its STAC item with a `PATCH` of the catalog:
 - `quicklook.tif`: [Cloud Optimized GeoTIFF](https://cogeo.org/) in longitude/latitude (`EPSG:4326`), with the
   `proj:code` of the [projection extension](https://github.com/stac-extensions/projection), the pixels without data
   are transparent (alpha band).
+
+The quicklook is also added to the artifacts of the flow run, shown in the Prefect UI: a Markdown artifact with key
+`quicklook-<item ID>` (in lowercase, every other character than a letter or a digit replaced by `-`), that shows the
+PNG image reduced to 512 pixels on its longest side and embedded in the artifact (the Prefect UI cannot read the
+object storage), and gives the S3 hrefs of both files.
 
 The quicklook is a mosaic, on a longitude/latitude grid covering the `bbox` of the item (2048 pixels on its longest
 side), of the sub-products of the product: one per burst for the CSL and GSL products, one per MGRS tile for the NRB

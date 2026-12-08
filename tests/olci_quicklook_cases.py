@@ -25,7 +25,7 @@ import xarray as xr
 from PIL import Image
 from pystac import Asset, Item
 
-from tests.common import import_with_runner_only_mocks
+from tests.common import import_with_runner_only_mocks, quicklook_artifact_image
 
 # Allow collection without runner-only packages.
 shared, common, l1, l2 = import_with_runner_only_mocks(
@@ -106,6 +106,7 @@ class OlciQuicklookTests:
             mocker.patch.object(common, name, replacement)
         # Capture uploads without contacting S3; expose the setup for each test to customize.
         upload = mocker.patch.object(shared.prefect_utils, "s3_upload_file", new_callable=AsyncMock)
+        artifact = mocker.patch.object(shared, "acreate_markdown_artifact", new_callable=AsyncMock)
         return SimpleNamespace(
             generate=generate,
             collection=collection,
@@ -117,6 +118,7 @@ class OlciQuicklookTests:
             toolbox=toolbox.api,
             rasterio=rasterio,
             upload=upload,
+            artifact=artifact,
         )
 
     @pytest.mark.parametrize("projection_present", [False, True])
@@ -231,6 +233,14 @@ class OlciQuicklookTests:
         )
         assert result == {"product": {name: asset["href"] for name, asset in assets.items()}}
 
+        # The quicklook is also shown in the artifacts of the run, with the same pixels as the uploaded PNG.
+        assert ctx.artifact.await_args.kwargs["key"] == "quicklook-product"
+        for asset in assets.values():
+            assert asset["href"] in ctx.artifact.await_args.kwargs["markdown"]
+        preview = quicklook_artifact_image(ctx.artifact)
+        assert preview.shape == (2, 2, 4)
+        np.testing.assert_array_equal(preview[:, :, :3], np.moveaxis(rgb, 0, 2))
+
     @pytest.mark.parametrize(
         "case, message",
         [
@@ -323,6 +333,7 @@ class OlciQuicklookTests:
         # Both uploads were attempted; the catalog stays untouched and temporary files are removed.
         assert ctx.upload.await_count == 2
         ctx.catalog.patch_item.assert_not_called()
+        ctx.artifact.assert_not_awaited()
         assert not ctx.upload.await_args_list[0].args[0].parent.exists()
 
     def test_save_quicklooks_makes_pixels_without_data_transparent(self, quicklook_context, tmp_path):

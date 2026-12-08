@@ -26,7 +26,7 @@ import xarray as xr
 from PIL import Image
 from pystac import Asset, Item
 
-from tests.common import import_with_runner_only_mocks
+from tests.common import import_with_runner_only_mocks, quicklook_artifact_image
 
 # Allow collection without runner-only packages.
 shared, s1q = import_with_runner_only_mocks(
@@ -143,7 +143,15 @@ def ctx(mocker, monkeypatch):
     }.items():
         mocker.patch.object(s1q, name, replacement)
     upload = mocker.patch.object(shared.prefect_utils, "s3_upload_file", new_callable=AsyncMock)
-    return SimpleNamespace(item=item, catalog=catalog, toolbox=toolbox.api, rasterio=rasterio, upload=upload)
+    artifact = mocker.patch.object(shared, "acreate_markdown_artifact", new_callable=AsyncMock)
+    return SimpleNamespace(
+        item=item,
+        catalog=catalog,
+        toolbox=toolbox.api,
+        rasterio=rasterio,
+        upload=upload,
+        artifact=artifact,
+    )
 
 
 def _inspect_png_upload(images: dict):
@@ -226,6 +234,12 @@ async def test_generate_csl_quicklooks(ctx):
     assert patch_values["assets"]["quicklook.tif"]["proj:code"] == "EPSG:4326"
     assert patch_values["stac_extensions"] == [shared.PROJECTION_EXTENSION]
     assert result == {"product": href}
+
+    # The quicklook is also shown in the artifacts of the run, reduced to 512 pixels on its longest side
+    preview = quicklook_artifact_image(ctx.artifact)
+    assert preview.shape == (512 * HEIGHT // WIDTH, 512, 4)
+    np.testing.assert_array_equal(preview[0, [0, -1], :2], [[0, 0], [255, 255]])
+    assert (preview[:, :, 3] == 255).all()
 
 
 async def test_generate_nrb_quicklooks(ctx):
@@ -325,3 +339,11 @@ def test_intensity_db_ignores_zero_padding():
     result = s1q.intensity_db(data, {"slant_range_time": 2, "azimuth_time": 2})
     assert np.isnan(result[0, 0])
     np.testing.assert_allclose(result[[0, 1, 1], [1, 0, 1]], 20.0)
+
+
+def test_artifact_key_is_a_valid_prefect_key():
+    """The artifact key of a quicklook only contains lowercase letters, numbers and dashes, as Prefect requires."""
+    assert (
+        shared.artifact_key("S01SIWCSL_20260420T060000_0025_A123_S000_5D0E.zarr")
+        == "quicklook-s01siwcsl-20260420t060000-0025-a123-s000-5d0e-zarr"
+    )

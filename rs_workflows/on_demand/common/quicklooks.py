@@ -14,7 +14,10 @@
 
 """Code shared by the quicklook flows of the processing chains."""
 
+import base64
+import io
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -22,6 +25,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+from prefect.artifacts import acreate_markdown_artifact
 from sentineltoolbox.api import S3BucketCredentials, open_datatree
 
 from rs_common import prefect_utils
@@ -36,6 +40,9 @@ ZARR_MEDIA_TYPE = "application/vnd+zarr"
 PROJECTION_EXTENSION = "https://stac-extensions.github.io/projection/v2.0.0/schema.json"
 # Use one browser-friendly CRS for every georeferenced quicklook.
 QUICKLOOK_CRS = "EPSG:4326"
+# Longest side, in pixels, of the PNG quicklook embedded in the Prefect artifact of the run, kept small because the
+# artifact is stored in the Prefect database.
+ARTIFACT_PREVIEW_SIZE = 512
 
 # Function writing the PNG and COG quicklooks of a product (data tree read from its Zarr asset, STAC item) in a
 # directory, and returning their paths.
@@ -62,6 +69,30 @@ def save_png(path: Path, rgb: np.ndarray, visible=None) -> None:
     Image.fromarray(rgba, "RGBA").save(path, optimize=True)
 
 
+def png_data_uri(png_path: Path) -> str:
+    """Return a reduced copy of a PNG quicklook as a data URI, displayable by the Prefect UI without S3 access."""
+    with Image.open(png_path) as image:
+        image.thumbnail((ARTIFACT_PREVIEW_SIZE, ARTIFACT_PREVIEW_SIZE))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=True)
+    return f"data:{PNG_MEDIA_TYPE};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+
+
+def artifact_key(item_id: str) -> str:
+    """Return the Prefect artifact key of the quicklook of an item: only lowercase letters, numbers and dashes."""
+    return "quicklook-" + re.sub(r"[^a-z0-9]+", "-", item_id.lower()).strip("-")
+
+
+async def create_quicklook_artifact(item_id: str, collection_id: str, preview: str, hrefs: dict[str, str]) -> None:
+    """Add the quicklook of a catalog item to the artifacts of the Prefect run."""
+    files = "\n".join(f"- `{name}`: `{href}`" for name, href in hrefs.items())
+    await acreate_markdown_artifact(
+        key=artifact_key(item_id),
+        markdown=f"# Quicklook of `{item_id}`\n\nCollection: `{collection_id}`\n\n![{item_id}]({preview})\n\n{files}\n",
+        description=f"Quicklook of {item_id}",
+    )
+
+
 def get_zarr_href(item) -> str:
     """Return the S3 href of the item's Zarr asset."""
     # Accept either the declared Zarr media type or a conventional .zarr suffix.
@@ -81,7 +112,7 @@ async def generate_quicklooks(
     span_name: str,
     write_quicklooks: QuicklookWriter,
 ) -> dict[str, dict[str, str]]:
-    """Generate, upload and register quicklooks for the published catalog items."""
+    """Generate, upload and register quicklooks for the published catalog items, and add them to the run artifacts."""
     if not published_items:
         raise ValueError("At least one published catalog item is required")
 
@@ -118,6 +149,7 @@ async def generate_quicklooks(
             # Local files are temporary and are removed after their upload completes.
             with tempfile.TemporaryDirectory() as temporary_dir:
                 png_path, cog_path = write_quicklooks(product, item, Path(temporary_dir))
+                preview = png_data_uri(png_path)
                 # Store quicklooks under the source product prefix in object storage.
                 png_href = f"{product_href}/{QUICKLOOK_PNG_FILENAME}"
                 cog_href = f"{product_href}/{QUICKLOOK_COG_FILENAME}"
@@ -156,5 +188,7 @@ async def generate_quicklooks(
                 QUICKLOOK_PNG_FILENAME: png_href,
                 QUICKLOOK_COG_FILENAME: cog_href,
             }
+            # Also show the quicklook in the Prefect UI, in the artifacts of the run.
+            await create_quicklook_artifact(item_id, collection_id, preview, results[item_id])
 
         return results
