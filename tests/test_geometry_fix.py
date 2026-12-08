@@ -125,3 +125,52 @@ def test_fix_geojson_geometry_keeps_input_geometry_collection():
 def test_reduce_geometry_collection(geometry, expected_type):
     """Only the highest-dimension parts of a GeometryCollection are kept, other geometries are unchanged."""
     assert type(reduce_geometry_collection(geometry)) is expected_type  # pylint: disable=unidiomatic-typecheck
+
+
+# Footprints of Sentinel-1 ARD products written by s1-ard-core, whose corners are not in the right order: an NRB product
+# (two swapped eastern corners) and a CSL product (corners of the bursts merged with min/max).
+NRB_BOW_TIE_FOOTPRINT = [
+    (-0.572704, 42.302452),
+    (-0.572704, 46.047628),
+    (4.396411, 43.326257),
+    (4.396411, 45.037023),
+    (-0.572704, 42.302452),
+]
+CSL_BOW_TIE_FOOTPRINT = [
+    (1.01165, 42.985907),
+    (0.968384, 44.779559),
+    (2.392725, 42.944461),
+    (2.439978, 45.080364),
+    (1.01165, 42.985907),
+]
+
+
+@pytest.mark.parametrize("footprint", [NRB_BOW_TIE_FOOTPRINT, CSL_BOW_TIE_FOOTPRINT])
+def test_fix_geojson_geometry_reorders_bow_tie_quadrilateral(footprint):
+    """A self-intersecting quadrilateral gets its vertices reordered, instead of being split into two triangles."""
+    assert not Polygon(footprint).is_valid
+    item = _item(mapping(Polygon(footprint)))
+    bbox = item.bbox
+
+    fix_geojson_geometry(item)
+
+    fixed = shape(item.geometry)
+    assert isinstance(fixed, Polygon)
+    assert fixed.is_valid
+    assert fixed.exterior.is_ccw
+    # Same four vertices, connected as their convex hull
+    assert set(fixed.exterior.coords) == set(footprint)
+    assert fixed.equals(MultiPoint(footprint[:-1]).convex_hull)
+    assert list(item.bbox) == list(bbox)
+
+
+def test_fix_geojson_geometry_does_not_reorder_other_invalid_polygons():
+    """Invalid polygons that are not quadrilaterals are repaired by make_valid, as before."""
+    # Bow tie with 5 vertices: split into two polygons
+    footprint = [(0.0, 0.0), (0.0, 2.0), (1.0, 1.5), (2.0, 0.0), (2.0, 2.0), (0.0, 0.0)]
+    assert not Polygon(footprint).is_valid
+    item = _item(mapping(Polygon(footprint)))
+
+    fix_geojson_geometry(item)
+
+    assert isinstance(shape(item.geometry), MultiPolygon)

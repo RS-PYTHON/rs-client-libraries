@@ -197,6 +197,27 @@ def rebuild_swath_polygon(geometry: Polygon) -> MultiPolygon | Polygon:
     return MultiPolygon(polygons) if len(polygons) > 1 else polygons[0]
 
 
+def reorder_bow_tie_quadrilateral(geometry: Polygon) -> Polygon | None:
+    """Return the valid quadrilateral with the vertices of a self-intersecting one, or None for other polygons.
+
+    A quadrilateral whose vertices are given in the wrong order crosses itself like a bow tie, e.g. a footprint
+    built with two swapped corners. make_valid would split it into two triangles meeting at the crossing point, so
+    reorder its vertices instead. A quadrilateral can only cross itself when its four vertices are in convex position,
+    and then exactly one of the two other ways to connect them is valid: their convex hull.
+    """
+    if geometry.interiors:
+        return None
+    vertices = [tuple(vertex) for vertex in geometry.exterior.coords[:-1]]
+    if len(vertices) != 4 or len(set(vertices)) != 4:
+        return None
+    first, second, third, fourth = vertices
+    for order in ((first, second, fourth, third), (first, third, second, fourth)):
+        candidate = Polygon(order)
+        if candidate.is_valid and candidate.area > 0:
+            return candidate
+    return None
+
+
 def repair_and_orient_geojson_geometry(geometry: dict[str, Any]) -> dict[str, Any]:
     """Repair invalid GeoJSON if needed and enforce RFC7946 ring orientation on polygonal results."""
     shapely_geometry = shape(geometry)
@@ -217,6 +238,13 @@ def repair_and_orient_geojson_geometry(geometry: dict[str, Any]) -> dict[str, An
             shapely_geometry = rework_to_polygon_geometry(shapely_geometry)
     elif isinstance(shapely_geometry, MultiPolygon) and check_raw_antimeridian_jump(shapely_geometry):
         shapely_geometry = rework_to_polygon_geometry(shapely_geometry)
+
+    if isinstance(shapely_geometry, Polygon) and not shapely_geometry.is_valid:
+        # A quadrilateral with misordered vertices is a bow tie: reorder them rather than splitting it in two.
+        reordered = reorder_bow_tie_quadrilateral(shapely_geometry)
+        if reordered is not None:
+            logger.warning(f"Reordering the vertices of a self-intersecting quadrilateral footprint: {geometry}")
+            shapely_geometry = reordered
 
     if not shapely_geometry.is_valid:
         input_is_collection = isinstance(shapely_geometry, GeometryCollection)
