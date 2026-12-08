@@ -15,6 +15,7 @@
 """Test the payload_generator module"""
 
 import json
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -42,6 +43,7 @@ from rs_workflows.payload_builder import TaskTableError, build_unit_list
 from rs_workflows.payload_generator import (  # load_store_params_from_config,
     DATA_EDH_DOMAIN,
     EDH_API_KEY_ENV_VAR,
+    _expand_workflow_adfs,
     build_adfs,
     build_input_products,
     build_output_products,
@@ -924,10 +926,38 @@ def test_build_input_products_success_multiple_inputs_regex(sample_unit, mock_st
     assert input_product.path == "s3://path/to/"
     assert input_product.type == "regex"
 
-    # Checks generated regex
+    # Checks generated regex: EOPF reads it from the input itself, not from the reader params
+    assert input_product.regex == r"(item1|item2)"
+    assert input_product.multiplicity == 2
     assert isinstance(input_product.reader_params, StoreParams)
-    assert input_product.reader_params.regex == r"(item1|item2)"
-    assert input_product.reader_params.multiplicity == "2"
+    dumped = input_product.model_dump(exclude_none=True)
+    assert "regex" not in dumped["reader_params"]
+    assert "multiplicity" not in dumped["reader_params"]
+
+
+def test_build_input_products_multiple_inputs_forces_regex_type(sample_unit, mock_store_params, mocker):
+    """Several inputs sharing a name give an input of type regex, even if the tasktable declares 'file'."""
+    mocker.patch(
+        "rs_workflows.payload_generator.resolve_stac_input_path",
+        side_effect=[(None, "s3://path/to/item1.zarr"), (None, "s3://path/to/item2.zarr")],
+    )
+    unit = deepcopy(sample_unit)
+    unit["input_products"][0]["type"] = "file"
+    mock_dpr = MagicMock()
+    mock_dpr.input_products = [
+        FlowInputProduct(name="S1CADUS", item_id="item1.zarr", collection_name="coll"),
+        FlowInputProduct(name="S1CADUS", item_id="item2.zarr", collection_name="coll"),
+    ]
+    mock_storage = MagicMock()
+    mock_storage.get_storage_for_specific_product.return_value = "S3"
+    mock_storage.get_store_params.return_value = mock_store_params
+
+    inputs = build_input_products(unit, mock_dpr, mock_storage, MagicMock())
+
+    assert len(inputs) == 1
+    assert inputs[0].type == "regex"
+    assert inputs[0].regex == r"(item1\.zarr|item2\.zarr)"
+    assert inputs[0].multiplicity == 2
 
 
 def test_build_input_products_missing_mapping(sample_unit):
@@ -1124,14 +1154,58 @@ def test_build_adfs_multiple_entries(mock_store_params):
 
     result = build_adfs(mock_storage_config, adfs)
 
-    assert len(result) == 1
-    adf = result[0]
+    # EOPF accepts a single path per ADF, without regex: one indexed ADF per file
+    assert [(adf.id, adf.path) for adf in result] == [
+        ("adf1_1", "/data/folder/file1.txt"),
+        ("adf1_2", "/data/folder/file2.txt"),
+    ]
+    for adf in result:
+        assert isinstance(adf.adf_params, StoreParams)
+        dumped = adf.model_dump(exclude_none=True)
+        assert "regex" not in dumped["adf_params"]
+        assert "multiplicity" not in dumped["adf_params"]
 
-    assert adf.id == "adf1"
-    assert adf.path == "/data/folder/"
-    assert isinstance(adf.adf_params, StoreParams)
-    assert adf.adf_params.multiplicity == "2"
-    assert adf.adf_params.regex == r"(file1\.txt|file2\.txt)"
+
+def test_build_adfs_multiple_folders():
+    """Several folder ADFs sharing a name keep their own product root, sorted by path"""
+    mock_storage_config = MagicMock()
+    mock_storage_config.get_store_params.return_value = None
+    mock_storage_config.default_adfs_storage = "s3"
+    mock_storage_config.get_storage_kind.return_value = "obs"
+
+    adfs = [
+        ("ETAD", "folder", "s3://bucket/etad/S1C_ETA_20260408/"),
+        ("ETAD", "folder", "s3://bucket/etad/S1C_ETA_20260327/"),
+        ("DEM", "file", "s3://bucket/dem.zarr"),
+    ]
+
+    result = build_adfs(mock_storage_config, adfs)
+
+    assert [(adf.id, adf.path) for adf in result] == [
+        ("ETAD_1", "s3://bucket/etad/S1C_ETA_20260327"),
+        ("ETAD_2", "s3://bucket/etad/S1C_ETA_20260408"),
+        ("DEM", "s3://bucket/dem.zarr"),
+    ]
+
+
+def test_expand_workflow_adfs():
+    """The workflow steps map every ADF split by build_adfs, and keep the others"""
+    adfs = [
+        ("ETAD", "folder", "s3://bucket/etad/b/"),
+        ("ETAD", "folder", "s3://bucket/etad/a/"),
+        ("REFERENCE_DB", "ADF_REFDB", "s3://bucket/refdb"),
+    ]
+    steps = [
+        WorkflowStep(name="Calibration.1", adfs={"ETAD": "ETAD", "REFERENCE_DB": "REFERENCE_DB"}),
+        WorkflowStep(name="ReferenceGeometry.3", adfs={"REFERENCE_DB": "REFERENCE_DB"}),
+        WorkflowStep(name="Other.4"),
+    ]
+
+    _expand_workflow_adfs(steps, adfs)
+
+    assert steps[0].adfs == {"ETAD_1": "ETAD_1", "ETAD_2": "ETAD_2", "REFERENCE_DB": "REFERENCE_DB"}
+    assert steps[1].adfs == {"REFERENCE_DB": "REFERENCE_DB"}
+    assert steps[2].adfs is None
 
 
 def test_build_adfs_edh_url_replaced_with_api_key(mock_store_params, monkeypatch):
