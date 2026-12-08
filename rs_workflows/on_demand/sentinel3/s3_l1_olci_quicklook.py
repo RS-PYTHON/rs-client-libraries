@@ -50,7 +50,7 @@ def build_rgb(measurements):
 
 
 def write_quicklooks(measurements, output_dir: Path) -> tuple[Path, Path]:
-    """Write the unprojected JPEG and georeferenced COG quicklooks."""
+    """Write the unprojected PNG and georeferenced COG quicklooks."""
     lon, lat, rgb = build_rgb(measurements)
     return save_quicklooks(output_dir, lon, lat, rgb)
 

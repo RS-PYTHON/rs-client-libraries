@@ -52,12 +52,12 @@ def build_rgb(measurements):
             continue
         values = measurements[name].isel(selection).values.astype("float32")
         rgb[:, :, channel], valid[:, :, channel] = stretch_channel(values)
-    # Pixels without data in every channel are transparent in the COG and white in the JPEG.
+    # Pixels without data in every channel are transparent in the PNG and in the COG.
     return lon, lat, rgb, valid.any(axis=2)
 
 
 def write_quicklooks(measurements, output_dir: Path) -> tuple[Path, Path]:
-    """Write the unprojected JPEG and georeferenced COG quicklooks."""
+    """Write the unprojected PNG and georeferenced COG quicklooks."""
     lon, lat, rgb, visible = build_rgb(measurements)
     return save_quicklooks(output_dir, lon, lat, rgb, visible)
 

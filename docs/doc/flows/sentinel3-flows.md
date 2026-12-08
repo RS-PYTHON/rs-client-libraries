@@ -24,7 +24,7 @@ flowchart LR
 | `process-s3-l1-olci-systematic` | `payload` | OLCI Level-1 processing of the `S03OLCL0_` product of a `product.S03OLCL0_.generated` event, run by an automation. | `s3_l1olci` |
 | `process-s3-l2-olci-ondemand` | `env_args`, `single_input_product` (`item_id`, `collection_name`, `s03olcefr` by default), `olcefr_base_name` | OLCI Level-2 processing of an `S03OLCEFR` product, run by a user. | `s3_l2olci` |
 | `process-s3-l2-olci-systematic` | `payload` | OLCI Level-2 processing of the `S03OLCEFR` product of a `product.S03OLCEFR.generated` event, run by an automation. | `s3_l2olci` |
-| `generate-s3-l1-olci-quicklooks` | `owner_id`, `published_items` | Generate an RGB quicklook of each Level-1 product, as a JPEG image and a georeferenced [Cloud Optimized GeoTIFF](https://cogeo.org/), upload them next to the product and add them as `thumbnail` assets of its STAC item. | |
+| `generate-s3-l1-olci-quicklooks` | `owner_id`, `published_items` | Generate an RGB quicklook of each Level-1 product, as a PNG image and a georeferenced [Cloud Optimized GeoTIFF](https://cogeo.org/), upload them next to the product and add them as `thumbnail` assets of its STAC item. | |
 | `generate-s3-l2-olci-quicklooks` | `owner_id`, `published_items` | Same for the Level-2 products. | |
 
 The flows are chained automatically by Prefect automations, see

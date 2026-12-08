@@ -111,8 +111,6 @@ class OlciQuicklookTests:
             collection=collection,
             published_items=[{"id": "product", "collection": collection}],
             red_channel=channels[0],
-            cog_options={} if self.level == 1 else {"nodata": 0},
-            reproject_calls=1 if self.level == 1 else 2,
             item=item,
             measurements=measurements,
             catalog=catalog,
@@ -123,7 +121,7 @@ class OlciQuicklookTests:
 
     @pytest.mark.parametrize("projection_present", [False, True])
     async def test_generate_quicklooks(self, quicklook_context, projection_present):
-        """Generate RGB/JPEG, request a georeferenced COG, upload both and register their assets."""
+        """Generate RGB/PNG, request a georeferenced COG, upload both and register their assets."""
         # Prepare an item with or without existing projection metadata.
         ctx = quicklook_context
         if projection_present:
@@ -131,14 +129,16 @@ class OlciQuicklookTests:
             # Also exercise Zarr detection by suffix, without a declared media type.
             ctx.item.assets["product"].media_type = None
 
-        # Inspect the real JPEG during upload, before the flow removes its temporary directory.
+        # Inspect the real PNG during upload, before the flow removes its temporary directory.
         async def inspect_upload(path, href):
             assert href == f"{PRODUCT_HREF}/{path.name}"
-            if path.suffix == ".jpg":
+            if path.suffix == ".png":
                 with Image.open(path) as image:
-                    assert image.format == "JPEG"
-                    assert image.mode == "RGB"
+                    assert image.format == "PNG"
+                    assert image.mode == "RGBA"
                     assert image.size == (2, 2)
+                    # Every pixel has data: the PNG is opaque
+                    assert (np.asarray(image)[:, :, 3] == 255).all()
 
         ctx.upload.side_effect = inspect_upload
         # Execute the flow body so Zarr discovery, RGB calculation and image writing all run.
@@ -157,13 +157,13 @@ class OlciQuicklookTests:
             credentials=ctx.toolbox.S3BucketCredentials.return_value,
         )
         # Check both upload destinations and cleanup of the shared temporary directory.
-        jpeg_path, cog_path = (entry.args[0] for entry in ctx.upload.await_args_list)
-        assert jpeg_path.name == "quicklook.jpg"
+        png_path, cog_path = (entry.args[0] for entry in ctx.upload.await_args_list)
+        assert png_path.name == "quicklook.png"
         assert cog_path.name == "quicklook.tif"
-        assert jpeg_path.parent == cog_path.parent
-        assert not jpeg_path.parent.exists()
+        assert png_path.parent == cog_path.parent
+        assert not png_path.parent.exists()
         ctx.upload.assert_has_awaits(
-            [call(jpeg_path, f"{PRODUCT_HREF}/quicklook.jpg"), call(cog_path, f"{PRODUCT_HREF}/quicklook.tif")],
+            [call(png_path, f"{PRODUCT_HREF}/quicklook.png"), call(cog_path, f"{PRODUCT_HREF}/quicklook.tif")],
         )
 
         # Check COG settings and control points derived from the filtered, downsampled coordinates.
@@ -175,13 +175,16 @@ class OlciQuicklookTests:
             driver="COG",
             height=2,
             width=2,
-            count=3,
+            count=4,
             dtype="uint8",
             crs="EPSG:4326",
             transform=transform,
             compress="deflate",
-            **ctx.cog_options,
         )
+        cog = ctx.rasterio.open.return_value.__enter__.return_value
+        color = common.ColorInterp
+        assert cog.colorinterp == [color.red, color.green, color.blue, color.alpha]
+        assert cog.write.call_args.args[0].shape == (4, 2, 2)
         ctx.rasterio.control.GroundControlPoint.assert_has_calls(
             [
                 call(row=0, col=0, x=10.0, y=49.0),
@@ -191,7 +194,7 @@ class OlciQuicklookTests:
             ],
         )
         # Inspect the real RGB array and projection arguments passed to the mocked reprojection.
-        assert ctx.rasterio.warp.reproject.call_count == ctx.reproject_calls
+        assert ctx.rasterio.warp.reproject.call_count == 2
         warp_args = ctx.rasterio.warp.reproject.call_args_list[0].kwargs
         rgb = warp_args["source"]
         assert rgb.shape == (3, 2, 2)
@@ -201,13 +204,17 @@ class OlciQuicklookTests:
         assert warp_args["src_crs"] == warp_args["dst_crs"] == "EPSG:4326"
         assert warp_args["dst_transform"] is transform
         assert warp_args["resampling"] is ctx.rasterio.warp.Resampling.bilinear
+        # The alpha band is warped without interpolation: every pixel of the swath has data
+        alpha_args = ctx.rasterio.warp.reproject.call_args_list[1].kwargs
+        np.testing.assert_array_equal(alpha_args["source"], np.full((2, 2), 255))
+        assert alpha_args["resampling"] is ctx.rasterio.warp.Resampling.nearest
 
         # Check thumbnail metadata, preservation of the file extension and a single projection extension.
         assets = {
-            "quicklook.jpg": {
-                "href": f"{PRODUCT_HREF}/quicklook.jpg",
+            "quicklook.png": {
+                "href": f"{PRODUCT_HREF}/quicklook.png",
                 "roles": ["thumbnail"],
-                "type": "image/jpeg",
+                "type": "image/png",
             },
             "quicklook.tif": {
                 "href": f"{PRODUCT_HREF}/quicklook.tif",
@@ -305,7 +312,7 @@ class OlciQuicklookTests:
 
     async def test_generate_quicklooks_does_not_patch_after_upload_failure(self, quicklook_context):
         """Do not register incomplete quicklooks if the second upload fails; clean temporary files."""
-        # Let the JPEG upload succeed, then simulate a failure when uploading the COG.
+        # Let the PNG upload succeed, then simulate a failure when uploading the COG.
         ctx = quicklook_context
         ctx.upload.side_effect = [None, RuntimeError("Upload failed")]
 
@@ -317,3 +324,19 @@ class OlciQuicklookTests:
         assert ctx.upload.await_count == 2
         ctx.catalog.patch_item.assert_not_called()
         assert not ctx.upload.await_args_list[0].args[0].parent.exists()
+
+    def test_save_quicklooks_makes_pixels_without_data_transparent(self, quicklook_context, tmp_path):
+        """The pixels without data are transparent in the PNG and in the alpha band of the COG."""
+        ctx = quicklook_context
+        lon, lat = np.meshgrid([10.0, 11.0], [46.0, 45.0])
+        rgb = np.full((2, 2, 3), 7, dtype="uint8")
+        visible = np.array([[True, False], [True, True]])
+
+        png_path, _cog_path = common.save_quicklooks(tmp_path, lon, lat, rgb, visible)
+
+        with Image.open(png_path) as image:
+            rgba = np.asarray(image)
+        np.testing.assert_array_equal(rgba[:, :, 3], [[255, 0], [255, 255]])
+        np.testing.assert_array_equal(rgba[:, :, :3], rgb)
+        alpha_args = ctx.rasterio.warp.reproject.call_args_list[1].kwargs
+        np.testing.assert_array_equal(alpha_args["source"], [[255, 0], [255, 255]])
