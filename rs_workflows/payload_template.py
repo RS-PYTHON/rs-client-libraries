@@ -155,24 +155,9 @@ class StoreParams(BasePayloadModel):
     s3_secret_alias: str | None = None
     # Or a storage options used for s3
     storage_options: StorageOptions | None = None
-    # Or a regex + multiplicity
-    regex: str | None = None
-    multiplicity: str | int | None = None
 
     # Allow extra fields, copy/pasted from the tasktable
     model_config = ConfigDict(extra="allow")
-
-    @field_validator("multiplicity")
-    @classmethod
-    def validate_multiplicity(cls, v):
-        """Validation of multiplicity field"""
-        if v is None:
-            return v
-        if isinstance(v, str) and v not in {"exactly_one", "at_least_one", "more_than_one"}:
-            raise ValueError('multiplicity must be "exactly_one", "at_least_one", "more_than_one" or an integer')
-        if not isinstance(v, (str, int)):
-            raise ValueError("multiplicity must be a string or an integer")
-        return v
 
 
 # Main sections
@@ -263,8 +248,23 @@ class InputProduct(BasePayloadModel):
     type: str | None = Field(default="file")
     engine: str
     reader_params: StoreParams | None = None
+    # Selection of several products in the path folder, only used by EOPF when type is "regex"
+    regex: str | None = None
+    multiplicity: str | int | None = None
     # STAC self links used for lineage only; never serialized to the EOPF payload.
     source_item_hrefs: list[str] = Field(default_factory=list, exclude=True)
+
+    @field_validator("multiplicity")
+    @classmethod
+    def validate_multiplicity(cls, v):
+        """Validation of multiplicity field"""
+        if v is None:
+            return v
+        if isinstance(v, str) and v not in {"exactly_one", "at_least_one", "more_than_one"}:
+            raise ValueError('multiplicity must be "exactly_one", "at_least_one", "more_than_one" or an integer')
+        if not isinstance(v, (str, int)):
+            raise ValueError("multiplicity must be a string or an integer")
+        return v
 
 
 class OutputProduct(BasePayloadModel):

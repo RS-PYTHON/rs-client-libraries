@@ -483,8 +483,6 @@ def build_input_products(
             )
         elif isinstance(store_params, StoreParams):
             # Advanced case where several input products share the same name (i.e. several STAC items)
-            store_params.multiplicity = str(len(products))
-
             # Retrieve all paths
             resolved_products = [
                 resolve_stac_input_path(
@@ -504,16 +502,19 @@ def build_input_products(
 
             # Compute longest common prefix
             common_folder, relative_parts = get_common_and_relative_paths(paths)
-            store_params.regex = rf"({'|'.join(relative_parts)})"
 
-            # Add a single InputProduct of type regex listing the provided inputs in the common folder
+            # Add a single InputProduct of type regex listing the provided inputs in the common folder.
+            # EOPF only applies the regex and multiplicity of an input of type "regex", whatever the type
+            # declared in the tasktable, and passes the reader_params as is to the reader.
             inputs.append(
                 InputProduct(
                     id=mapping["name"],
                     path=common_folder,
-                    type=mapping.get("type", "regex"),
+                    type="regex",
                     engine=mapping["engine"],
                     reader_params=store_params,
+                    regex=rf"({'|'.join(relative_parts)})",
+                    multiplicity=len(products),
                     source_item_hrefs=source_item_hrefs,
                 ),
             )
@@ -729,6 +730,52 @@ def get_io(
     return inputs, outputs
 
 
+def _adf_payload_ids(adfs: list[tuple[str, str, str]]) -> dict[str, list[tuple[str, str, str]]]:
+    """
+    Give a payload identifier to each ADF.
+
+    EOPF accepts a single path per ADF, without regex. When several files share the same ADF name
+    (e.g. the ETAD of each input SLC), each file is given its own identifier: the name suffixed
+    with its 1-based position in the sorted paths (e.g. ETAD_1, ETAD_2). The processors look up
+    these ADFs by name prefix.
+
+    Returns:
+        dict: For each ADF name, the list of (payload identifier, adfs type, path) tuples.
+    """
+    grouped_adfs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for adf_id, adfs_type, path in adfs:
+        grouped_adfs[adf_id].append((path, adfs_type))
+
+    result: dict[str, list[tuple[str, str, str]]] = {}
+    for adf_id, entries in grouped_adfs.items():
+        if len(entries) == 1:
+            result[adf_id] = [(adf_id, entries[0][1], entries[0][0])]
+        else:
+            result[adf_id] = [
+                (f"{adf_id}_{index}", adfs_type, path) for index, (path, adfs_type) in enumerate(sorted(entries), 1)
+            ]
+    return result
+
+
+def _expand_workflow_adfs(workflow_steps: list[WorkflowStep], adfs: list[tuple[str, str, str]]) -> None:
+    """Map the ADFs split into several payload identifiers (see _adf_payload_ids) in the workflow steps."""
+    split_ids = {
+        adf_id: [payload_id for payload_id, _, _ in entries]
+        for adf_id, entries in _adf_payload_ids(adfs).items()
+        if len(entries) > 1
+    }
+    for workflow_step in workflow_steps:
+        if not workflow_step.adfs:
+            continue
+        step_adfs: dict[str, str] = {}
+        for unit_name, adf_id in workflow_step.adfs.items():
+            if adf_id in split_ids:
+                step_adfs.update({payload_id: payload_id for payload_id in split_ids[adf_id]})
+            else:
+                step_adfs[unit_name] = adf_id
+        workflow_step.adfs = step_adfs
+
+
 def build_adfs(
     storage_configuration: StorageConfig,
     adfs: list[tuple[str, str, str]],
@@ -736,10 +783,8 @@ def build_adfs(
     """
     Build a list of AdfConfig objects from input ADF definitions.
 
-    ADFs are grouped by their identifier. If an identifier is associated
-    with a single path, a standard AdfConfig is created. If multiple paths
-    share the same identifier, a single AdfConfig is created using a common
-    folder and a regex pattern to match all corresponding files.
+    Each path gives its own AdfConfig. When several paths share the same ADF name, their identifiers
+    are suffixed with an index (see _adf_payload_ids).
 
     Args:
         storage_configuration (StorageConfig): Configuration object used to
@@ -748,25 +793,15 @@ def build_adfs(
             injected in the EarthDataHub paths, from the EDH_API_KEY env var.
 
     Returns:
-        list[AdfConfig]: List of constructed AdfConfig objects, one per group
-        of ADFs.
+        list[AdfConfig]: List of constructed AdfConfig objects, one per path.
     """
     result = []
-
-    # Group adfs by name (needed for adfs of type regex)
-    grouped_adfs = defaultdict(list)
-    for adf_id, adfs_type, path in adfs:
-        grouped_adfs[adf_id].append((path, adfs_type))
-
-    # Iterate over each group of adfs
-    for adfs_id, adfs_entries in grouped_adfs.items():
-        adfs_name = storage_configuration.default_adfs_storage
-        store_params = deepcopy(storage_configuration.get_store_params(adfs_name))
-        if storage_configuration.get_storage_kind(adfs_name) == "obs":
-            _set_s3_config_kwargs(store_params)
-        if len(adfs_entries) == 1:
-            # Standard case where each adfs has a different id (i.e. single file)
-            path, adfs_type = adfs_entries[0]
+    adfs_name = storage_configuration.default_adfs_storage
+    for entries in _adf_payload_ids(adfs).values():
+        for adfs_id, adfs_type, path in entries:
+            store_params = deepcopy(storage_configuration.get_store_params(adfs_name))
+            if storage_configuration.get_storage_kind(adfs_name) == "obs":
+                _set_s3_config_kwargs(store_params)
             if adfs_type == "folder" and not path.rstrip("/").lower().endswith(".zarr"):
                 # A trailing "/" means the path is already the folder (see adf_product_root), else take its parent
                 path = path.rstrip("/") if path.endswith("/") else os.path.dirname(path)
@@ -778,24 +813,6 @@ def build_adfs(
                     path.replace(DATA_EDH_DOMAIN, f"edh:{edh_api_key}@api.earthdatahub.destine.eu"),
                 )
             result.append(AdfConfig(id=adfs_id, path=adf_path, adf_params=store_params))
-        elif isinstance(store_params, StoreParams):
-            # Advanced case where several adfs share the same id (i.e. several files)
-            adfs_paths = [p.rstrip("/") for p, _ in adfs_entries]
-            store_params.multiplicity = str(len(adfs_paths))
-            # Compute longest common prefix
-            common_folder, relative_parts = get_common_and_relative_paths(adfs_paths)
-            store_params.regex = rf"({'|'.join(relative_parts)})"
-            # Add a single AdfConfig of type regex listing the provided adfs in the common folder
-            result.append(
-                AdfConfig(
-                    id=adfs_id,
-                    path=common_folder,
-                    # type="regex", # Unsupported by CPM but it feels needed here for S1ARD
-                    adf_params=store_params,
-                ),
-            )
-        else:
-            raise RuntimeError(f"Couldn't find any storage configuration for adfs '{adfs_name}'")
 
     return result
 
@@ -991,6 +1008,7 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
 
     logger.info("Building ADFs section")
     io_config.adfs = build_adfs(storage_configuration, adfs)
+    _expand_workflow_adfs(workflow_steps, adfs)
 
     # Sort lists by ids
     for _type in "input_products", "output_products", "adfs":
