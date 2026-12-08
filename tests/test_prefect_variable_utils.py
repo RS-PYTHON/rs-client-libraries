@@ -63,3 +63,25 @@ async def test_update_prefect_variable_merges_and_verifies(mocker):
         overwrite=True,
     )
     assert result == stored_value
+
+
+async def test_get_or_create_prefect_variable_existing(mocker):
+    """An existing variable is returned without being modified."""
+    mocker.patch.object(prefect_utils, "get_logger", return_value=MagicMock())
+    mocker.patch.object(prefect_utils.Variable, "get", new=AsyncMock(return_value={"existing": True}))
+    variable_set = mocker.patch.object(prefect_utils.Variable, "set", new=AsyncMock())
+
+    assert await prefect_utils.get_or_create_prefect_variable("settings", {"default": True}) == {"existing": True}
+    variable_set.assert_not_awaited()
+
+
+async def test_get_or_create_prefect_variable_missing(mocker):
+    """A missing variable is created with the default value and tags."""
+    mocker.patch.object(prefect_utils, "get_logger", return_value=MagicMock())
+    mocker.patch.object(prefect_utils.Variable, "get", new=AsyncMock(return_value=None))
+    variable_set = mocker.patch.object(prefect_utils.Variable, "set", new=AsyncMock())
+
+    result = await prefect_utils.get_or_create_prefect_variable("settings", {"default": True}, tags=["s1"])
+
+    assert result == {"default": True}
+    variable_set.assert_awaited_once_with("settings", {"default": True}, tags=["s1"])

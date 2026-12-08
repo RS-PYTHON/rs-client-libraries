@@ -21,12 +21,12 @@ from datetime import datetime
 
 import pytest
 import responses
-from pystac import Collection, Extent, Item, SpatialExtent, TemporalExtent
+from pystac import Collection, Extent, Item, Link, SpatialExtent, TemporalExtent
 from pystac_client.exceptions import APIError
 from requests import HTTPError
 
 from rs_client.rs_client import RsClient
-from rs_client.stac.catalog_client import CatalogClient
+from rs_client.stac.catalog_client import CatalogClient, is_derived_from
 from tests.common import json_landing_page
 
 from .conftest import MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, RSPY_UAC_CHECK_URL
@@ -599,3 +599,129 @@ def test_owner_id(mode, mocker, monkeypatch):  # pylint: disable=too-many-locals
 
     # owner_id set by parameter has higher priority than all others
     assert RsClient(rs_server_href, RS_SERVER_API_KEY, by_param).get_catalog_client().owner_id == by_param
+
+
+def _simple_item(item_id: str, properties: dict | None = None, derived_from: list[str] | None = None) -> Item:
+    """Return an item with the given properties and 'derived_from' links."""
+    item = Item(id=item_id, geometry=None, bbox=None, datetime=datetime(2026, 1, 1), properties=properties or {})
+    for target in derived_from or []:
+        item.add_link(Link(rel="derived_from", target=target))
+    return item
+
+
+@pytest.mark.parametrize("exist_ok", [False, True])
+def test_add_existing_collection_and_item(mocked_stac_catalog_add_patch_item, exist_ok):
+    """With exist_ok, adding an existing collection or item returns the 409 Conflict response without error."""
+    catalog: CatalogClient = RsClient(
+        mocked_stac_catalog_add_patch_item,
+        RS_SERVER_API_KEY,
+        "toto",
+    ).get_catalog_client()
+    responses.post(f"{MOCKED_RSPY_WEBSITE}/catalog/collections", json={"detail": "exists"}, status=409)
+    responses.replace(
+        responses.POST,
+        f"{MOCKED_RSPY_WEBSITE}/catalog/collections/toto:S1_L1/items",
+        json={"detail": "exists"},
+        status=409,
+    )
+    collection = Collection(
+        id="S1_L1",
+        description="Collection",
+        extent=Extent(SpatialExtent([[-180.0, -90.0, 180.0, 90.0]]), TemporalExtent([[datetime(2026, 1, 1), None]])),
+    )
+    item = _simple_item("item_0")
+
+    if exist_ok:
+        assert catalog.add_collection(collection, owner_id="toto", exist_ok=True).status_code == 409
+        assert catalog.add_item("S1_L1", item, owner_id="toto", exist_ok=True).status_code == 409
+    else:
+        with pytest.raises(HTTPError):
+            catalog.add_collection(collection, owner_id="toto")
+        with pytest.raises(HTTPError):
+            catalog.add_item("S1_L1", item, owner_id="toto")
+
+
+@pytest.mark.parametrize(
+    "target, expected",
+    [
+        ("/catalog/collections/copernicus:s01siwslc/items/slc_1", True),
+        ("/catalog/collections/copernicus%3As01siwslc/items/slc_1/", True),
+        ("https://rs-server/catalog/collections/copernicus_s01siwslc/items/slc_1", True),
+        ("s01siwslc/items/slc_1", True),
+        # Another item or another collection
+        ("/catalog/collections/copernicus:s01siwslc/items/slc_10", False),
+        ("/catalog/collections/copernicus:xs01siwslc/items/slc_1", False),
+        ("/catalog/collections/copernicus:s01siwslc/items/other_slc_1", False),
+    ],
+)
+def test_is_derived_from(target, expected):
+    """The 'derived_from' links are compared with the source collection and item."""
+    assert is_derived_from(_simple_item("product", derived_from=[target]), "s01siwslc", "slc_1") is expected
+    # Only the 'derived_from' links are read
+    item = _simple_item("product")
+    item.add_link(Link(rel="via", target=target))
+    assert not is_derived_from(item, "s01siwslc", "slc_1")
+
+
+def test_has_item_and_get_derived_items(mocked_stac_catalog_add_patch_item, mocker):
+    """The items derived from a source item are returned most recent first."""
+    catalog: CatalogClient = RsClient(
+        mocked_stac_catalog_add_patch_item,
+        RS_SERVER_API_KEY,
+        "toto",
+    ).get_catalog_client()
+    source = "/catalog/collections/toto:s01siwslc/items/slc_1"
+    items = [
+        _simple_item("old", {"created": "2026-01-01T00:00:00Z"}, [source]),
+        _simple_item("other", {"created": "2026-03-01T00:00:00Z"}, ["/catalog/collections/toto:s01siwslc/items/slc_2"]),
+        _simple_item("new", {"created": "2026-02-01T00:00:00Z"}, [source, "/other"]),
+        _simple_item("no_date", {}, [source]),
+    ]
+    get_items = mocker.patch.object(catalog, "get_items", side_effect=lambda *args, **kwargs: iter(items))
+
+    derived = catalog.get_derived_items("s01siwnrb", "s01siwslc", "slc_1", owner_id="copernicus")
+    assert [item.id for item in derived] == ["new", "old", "no_date"]
+    get_items.assert_called_with("s01siwnrb", owner_id="copernicus")
+
+    assert catalog.has_item("s01siwnrb", "new")
+    get_items.assert_called_with("s01siwnrb", ["new"], owner_id=None)
+    get_items.side_effect = lambda *args, **kwargs: iter([])
+    assert not catalog.has_item("s01siwnrb", "missing")
+
+
+def test_complete_item_properties(mocked_stac_catalog_add_patch_item, mocker):
+    """The missing properties are patched with the source values, then the item is read again from the catalog."""
+    catalog: CatalogClient = RsClient(
+        mocked_stac_catalog_add_patch_item,
+        RS_SERVER_API_KEY,
+        "toto",
+    ).get_catalog_client()
+    keys = ["eopf:origin_datetime", "platform"]
+    source_properties = {"eopf:origin_datetime": "2026-04-08T18:00:00Z", "platform": "sentinel-1c"}
+
+    # The item has all the properties: nothing to do
+    complete = _simple_item("item_0", source_properties)
+    patch_item = mocker.spy(catalog, "patch_item")
+    assert catalog.complete_item_properties("S1_L1", complete, {}, keys) is complete
+    patch_item.assert_not_called()
+
+    # The item is missing a property: it is patched, then read again
+    incomplete = _simple_item("item_0", {"platform": "sentinel-1c"})
+    get_items = mocker.patch.object(catalog, "get_items", return_value=iter([complete]))
+    assert catalog.complete_item_properties("S1_L1", incomplete, source_properties, keys, owner_id="toto") is complete
+    patch_item.assert_called_once_with(
+        "S1_L1",
+        "item_0",
+        {"properties": {"eopf:origin_datetime": "2026-04-08T18:00:00Z"}},
+        owner_id="toto",
+    )
+    get_items.assert_called_once_with("S1_L1", ["item_0"], owner_id="toto")
+
+    # The patch is not saved in the catalog
+    get_items.return_value = iter([incomplete])
+    with pytest.raises(RuntimeError, match="were not added to the item 'item_0'"):
+        catalog.complete_item_properties("S1_L1", incomplete, source_properties, keys)
+
+    # The source properties don't have the missing property
+    with pytest.raises(RuntimeError, match=r"Item 'item_0' has no \['eopf:origin_datetime'\] properties"):
+        catalog.complete_item_properties("S1_L1", incomplete, {"eopf:origin_datetime": None}, keys)

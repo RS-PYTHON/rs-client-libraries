@@ -632,3 +632,34 @@ def test_ensure_eopf_origin_datetime_raises_when_missing_everywhere(mocker):
 
     with pytest.raises(RuntimeError, match="Missing 'eopf:origin_datetime'"):
         on_demand_conversion_flow.ensure_eopf_origin_datetime(converted_item, safe_item)
+
+
+@pytest.mark.parametrize(
+    "zarr_uri, expected",
+    [
+        ("s3://bucket/S01SIWSLC_20260408T174632.zarr", "S01SIWSLC_20260408T174632"),
+        ("s3://bucket/S01SIWSLC_20260408T174632.zarr/", "S01SIWSLC_20260408T174632"),
+        ("s3://bucket/S1C_IW_SLC__1SDV_20260408T174632.zarr", "S1C_IW_SLC__1SDV_20260408T174632.zarr"),
+        ("S03OLCEFR_20260408T174632.zarr", "S03OLCEFR_20260408T174632"),
+    ],
+)
+def test_zarr_item_id(zarr_uri, expected):
+    """The .zarr extension is only removed from the EOPF product names."""
+    assert on_demand_conversion_flow.zarr_item_id(zarr_uri) == expected
+
+
+@pytest.mark.parametrize(
+    "safe_product",
+    [
+        "S1C_IW_SLC__1SDV_20260408T174632_20260408T174659_007128_00E6F6_E998",
+        "S1C_IW_SLC__1SDV_20260408T174632_20260408T174659_007128_00E6F6_E998.SAFE",
+        "S1C_IW_SLC__1SDV_20260408T174632_20260408T174659_007128_00E6F6_E998.SAFE.zip",
+        "s3://bucket/owner/s1-l1-iw-slc/S1C_IW_SLC__1SDV_20260408T174632_20260408T174659_007128_00E6F6_E998.SAFE/",
+    ],
+)
+def test_converted_item_id(safe_product):
+    """The converted product is named after the SAFE product, without its extensions, with the .zarr extension."""
+    assert (
+        on_demand_conversion_flow.converted_item_id(safe_product)
+        == "S1C_IW_SLC__1SDV_20260408T174632_20260408T174659_007128_00E6F6_E998.zarr"
+    )
