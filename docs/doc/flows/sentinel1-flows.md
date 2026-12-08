@@ -16,7 +16,9 @@ The task tables of these processors, with their pipelines, inputs and auxiliary 
 [rs-dpr-service config](https://github.com/RS-PYTHON/rs-dpr-service/tree/develop/config) folder
 (`TaskTable_S1_L0_*.json`, `TaskTable_S1_ARD_*.json`). The Sentinel-1 ARD processor also needs a digital elevation
 model, read from the [EarthDataHub](https://earthdatahub.destine.eu/) of [Destination Earth](https://destination-earth.eu/)
-(`EDH_API_KEY` env var, see below).
+(`EDH_API_KEY` env var, see below). Its `DEM` ADF is searched by item ID (`GLO-30`), without product type, so the
+`auxiliary_product_to_collection_identifier` of the `s1ard-default-setting` variable must map the `*` product type to
+the `earthdatahub` source, e.g. `{"product_type": "*", "collection_name": "copernicus-dem", "source": "earthdatahub"}`.
 
 ## Analysis Ready Data (ARD)
 

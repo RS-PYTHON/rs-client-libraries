@@ -36,7 +36,7 @@ from rs_client.ogcapi.dpr_client import ClusterInfo
 from rs_client.rs_client import RsClient
 from rs_client.stac.catalog_client import CatalogClient
 from rs_common import prefect_utils
-from rs_workflows import aux_flow, catalog_flow, earthdatahub_flow
+from rs_workflows import aux_flow, catalog_flow
 from rs_workflows.dpr_flow import run_processor
 from rs_workflows.flow_utils import (
     AuxiliarySource,
@@ -295,25 +295,14 @@ async def _stage_input_adfs_alternative(
 
     aux_status: bool
     aux_items: ItemCollection | None
-    # Special case for Copernicus DEM available at Earthdatahub
-    if input_adfs["name"] == "DEM":
-        aux_items = cast(
-            ItemCollection | None,
-            earthdatahub_flow.earthdatahub_search_task.submit(
-                dpr_input.env,
-                aux_cql2,
-            ).result(),
+    aux_status, aux_items = (
+        aux_flow.aux_staging_task.with_options(
+            retries=staging_retries,
+            retry_delay_seconds=staging_retry_delay,
         )
-        aux_status = True
-    else:
-        aux_status, aux_items = (
-            aux_flow.aux_staging_task.with_options(
-                retries=staging_retries,
-                retry_delay_seconds=staging_retry_delay,
-            )
-            .submit(dpr_input.env, aux_cql2, collection, timeout, source, selected_assets)
-            .result()  # type: ignore
-        )
+        .submit(dpr_input.env, aux_cql2, collection, timeout, source, selected_assets)
+        .result()  # type: ignore
+    )
 
     if not aux_items:
         return None
