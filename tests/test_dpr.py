@@ -542,6 +542,47 @@ def test_stream_logs_nominal(mocker, dpr_client: DprClient):
     ]
 
 
+def test_stream_logs_processor_log_formats(mocker, dpr_client: DprClient):
+    """Test that each EOPF, structlog and Python warning line of the processor output is a separate log."""
+    mock_logger = mocker.Mock()
+    mock_get = mocker.patch.object(dpr_client.http_session, "get")
+    mocker.patch.object(dpr_client, "get_job_info", side_effect=[{"status": "running"}, {"status": "successful"}])
+
+    eopf_info = "2026-12-07 17:58:37,089 : [INFO] s1_ard.computing.structure : structure : check_attributes :: Checking"
+    eopf_warning = "2026-12-07 17:58:37,090 : [WARNING] eopf.store : store : open :: Missing attribute"
+    eopf_error = "2026-12-07 18:02:55,858 : [ERROR] eopf.triggering.workflow : workflow : _handle_unit_exception :: KO"
+    structlog_info = "2026-12-07 18:02:19 [info     ] Function import_slc_stack took 220.9483 seconds"
+    python_warning = (
+        "/usr/local/lib/python3.13/site-packages/s1_ard_core/readers/sarpy_sentinel_eopf.py:156: "
+        "FutureWarning: DataTree.ds is deprecated, use DataTree.dataset instead."
+    )
+    warning_source = '  mappings.append(((swath, pol), (child, child.measurements.ds["slc"])))'
+    traceback = "Traceback (most recent call last):"
+
+    mock_get.return_value = MockResponse(
+        status_code=200,
+        lines=[
+            b"id: 0",
+            *[f"data: {line}".encode() for line in (eopf_info, eopf_warning, python_warning, warning_source)],
+            *[f"data: {line}".encode() for line in (structlog_info, eopf_error, traceback)],
+            b"",
+        ],
+    )
+
+    dpr_client.stream_logs("http://test/jobs/123/logs", mock_logger)
+
+    assert [call.args[0] for call in mock_logger.info.call_args_list] == [
+        "Connecting to log stream from http://test/jobs/123/logs",
+        eopf_info,
+        structlog_info,
+    ]
+    assert [call.args[0] for call in mock_logger.warning.call_args_list] == [
+        eopf_warning,
+        f"{python_warning}\n{warning_source}",
+    ]
+    assert [call.args[0] for call in mock_logger.error.call_args_list] == [f"{eopf_error}\n{traceback}"]
+
+
 def test_stream_logs_reconnection(mocker, dpr_client: DprClient):
     """Test stream_logs retries properly when connection exceptions occur."""
     mock_logger = mocker.Mock()

@@ -225,11 +225,31 @@ class DprClient(OgcApiClient):
             TODO: check the comment from except Exception in is_job_finished function. Maybe we
             should stop the reconnection in case of general exception ?
         """
-        # The rs-dpr-service sends every log with a "YYYY-MM-DD HH:MM:SS,mmm - logger - LEVEL - " prefix.
-        # (at least, this should be happening). One SSE event may contain several logs (raw EOPF output),
-        # and a log may span several lines. A line containing a log level starts a new log. The level
-        # can end the line if the log message is empty
-        level_pattern = re.compile(r"(?: - |^)(INFO|WARNING|ERROR|DEBUG|CRITICAL)(?: -(?: |$)|:)")
+        # One SSE event may contain several logs (raw processor output), and a log may span several lines.
+        # A line containing a log level starts a new log. The rs-dpr-service sends its own logs with a
+        # "YYYY-MM-DD HH:MM:SS,mmm - logger - LEVEL - " prefix (the level can end the line if the message
+        # is empty), but the processor output uses other formats:
+        #   - EOPF basic logging: "YYYY-MM-DD HH:MM:SS,mmm : [LEVEL] logger : ..."
+        #   - structlog: "YYYY-MM-DD HH:MM:SS [level    ] ..."
+        #   - Python warnings: "/path/to/file.py:123: FutureWarning: ..."
+        #   - logging.lastResort / basicConfig: "LEVEL:logger:message"
+        levels = "DEBUG|INFO|WARNING|ERROR|CRITICAL"
+        level_pattern = re.compile(
+            rf"(?: - |^)(?P<dash>{levels})(?: -(?: |$)|:)"
+            rf"|^\d{{4}}-\d{{2}}-\d{{2}}[ T]\d{{2}}:\d{{2}}:\d{{2}}(?:[.,]\d+)?\s*:?\s*"
+            rf"\[\s*(?P<bracket>(?i:{levels}))\s*\]"
+            r"|^\S+\.py:\d+: (?P<warning>\w*Warning): ",
+        )
+
+        def get_level(line: str) -> str | None:
+            """Return the log level found at the start of a log line, or None for a continuation line."""
+            match = level_pattern.search(line)
+            if not match:
+                return None
+            if match.group("warning"):
+                return "WARNING"
+            return (match.group("dash") or match.group("bracket")).upper()
+
         # level of the last flushed log, used for continuation lines received in a new SSE event
         last_level = "INFO"
 
@@ -244,8 +264,7 @@ class DprClient(OgcApiClient):
             if not buffer:
                 return
             full_message = "\n".join(buffer)
-            match = level_pattern.search(buffer[0])
-            level = match.group(1) if match else last_level
+            level = get_level(buffer[0]) or last_level
             last_level = level
 
             if level == "DEBUG":
@@ -317,7 +336,7 @@ class DprClient(OgcApiClient):
                             # The SSE spec strips a single leading space after "data:"
                             log_line = log_line[1:] if log_line.startswith(" ") else log_line
                             # A new log starts: send the previous one
-                            if level_pattern.search(log_line):
+                            if get_level(log_line):
                                 flush_log(buffer)
                             buffer.append(log_line)
                     flush_log(buffer)
