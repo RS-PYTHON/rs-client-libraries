@@ -20,8 +20,8 @@ from typing import Any
 
 import numpy as np
 import rasterio
-from PIL import Image
 from rasterio.control import GroundControlPoint
+from rasterio.enums import ColorInterp
 from rasterio.transform import from_bounds
 from rasterio.warp import Resampling, reproject
 
@@ -29,7 +29,7 @@ from rs_workflows.on_demand.common import quicklooks
 from rs_workflows.on_demand.common.quicklooks import (
     QUICKLOOK_COG_FILENAME,
     QUICKLOOK_CRS,
-    QUICKLOOK_JPEG_FILENAME,
+    QUICKLOOK_PNG_FILENAME,
 )
 
 # Downsample the source arrays by this factor to keep quicklook generation fast and lightweight.
@@ -61,7 +61,10 @@ def select_downsampled_geolocation(measurements):
 
 
 def write_georeferenced_cog(cog_path: Path, lon, lat, rgb, visible=None) -> None:
-    """Write the georeferenced COG; when ``visible`` is given, pixels without data are declared nodata (0)."""
+    """
+    Write the georeferenced COG, with an alpha band: the pixels without data (outside the swath, or out of ``visible``
+    when given) are transparent.
+    """
     # Ignore any remaining invalid coordinates when defining the COG bounds.
     valid_geo = np.isfinite(lon) & np.isfinite(lat)
     if not valid_geo.any():
@@ -88,73 +91,53 @@ def write_georeferenced_cog(cog_path: Path, lon, lat, rgb, visible=None) -> None
     dst_width = lon.shape[1]
     dst_height = lon.shape[0]
     dst_transform = from_bounds(xmin, ymin, xmax, ymax, dst_width, dst_height)
+    warp_arguments = {
+        "gcps": gcps,
+        # GCP coordinates are already expressed in the destination CRS units.
+        "src_crs": QUICKLOOK_CRS,
+        "dst_transform": dst_transform,
+        "dst_crs": QUICKLOOK_CRS,
+    }
 
-    # Warp through the control points and write the georeferenced image directly as a COG.
+    # Warp into arrays first: the RGB pixels without data are zeroed before writing the COG.
+    warped = np.zeros((3, dst_height, dst_width), dtype="uint8")
+    reproject(source=np.moveaxis(rgb, 2, 0), destination=warped, resampling=Resampling.bilinear, **warp_arguments)
+    # Warp the data availability without interpolation, so it stays strictly opaque or transparent. Outside the swath,
+    # the destination keeps its initial transparent value.
+    warped_alpha = np.zeros((dst_height, dst_width), dtype="uint8")
+    reproject(
+        source=quicklooks.alpha_channel(rgb.shape, visible),
+        destination=warped_alpha,
+        resampling=Resampling.nearest,
+        **warp_arguments,
+    )
+    # Bilinear blending leaves dark non-zero pixels around the data: clear them.
+    warped[:, warped_alpha == 0] = 0
+
+    # Write the georeferenced image directly as a COG.
     with rasterio.open(
         cog_path,
         "w",
         driver="COG",
         height=dst_height,
         width=dst_width,
-        count=3,
+        count=4,
         dtype="uint8",
         crs=QUICKLOOK_CRS,
         transform=dst_transform,
         compress="deflate",
-        # Only the masked (L2) case declares nodata; the unmasked call keeps its original arguments.
-        **({} if visible is None else {"nodata": 0}),
     ) as destination:
-        if visible is None:
-            reproject(
-                source=np.moveaxis(rgb, 2, 0),
-                destination=rasterio.band(destination, [1, 2, 3]),
-                gcps=gcps,
-                # GCP coordinates are already expressed in the destination CRS units.
-                src_crs=QUICKLOOK_CRS,
-                dst_transform=dst_transform,
-                dst_crs=QUICKLOOK_CRS,
-                resampling=Resampling.bilinear,
-            )
-        else:
-            # Warp into arrays first: pixels without data must be zeroed before writing the COG.
-            warped = np.zeros((3, dst_height, dst_width), dtype="uint8")
-            reproject(
-                source=np.moveaxis(rgb, 2, 0),
-                destination=warped,
-                gcps=gcps,
-                src_crs=QUICKLOOK_CRS,
-                dst_transform=dst_transform,
-                dst_crs=QUICKLOOK_CRS,
-                resampling=Resampling.bilinear,
-            )
-            # Warp the data availability without interpolation, so it stays strictly 0 or 1.
-            warped_visible = np.zeros((dst_height, dst_width), dtype="uint8")
-            reproject(
-                source=visible.astype("uint8"),
-                destination=warped_visible,
-                gcps=gcps,
-                src_crs=QUICKLOOK_CRS,
-                dst_transform=dst_transform,
-                dst_crs=QUICKLOOK_CRS,
-                resampling=Resampling.nearest,
-            )
-            # Bilinear blending leaves dark non-zero pixels around the data: set them to the nodata value.
-            warped[:, warped_visible == 0] = 0
-            destination.write(warped)
+        destination.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+        destination.write(np.concatenate([warped, warped_alpha[np.newaxis]]))
 
 
 def save_quicklooks(output_dir: Path, lon, lat, rgb, visible=None) -> tuple[Path, Path]:
-    """Save an unprojected JPEG and a georeferenced COG from the same RGB pixels."""
-    jpeg_path = output_dir / QUICKLOOK_JPEG_FILENAME
+    """Save an unprojected PNG and a georeferenced COG from the same RGB pixels, transparent where there is no data."""
+    png_path = output_dir / QUICKLOOK_PNG_FILENAME
     cog_path = output_dir / QUICKLOOK_COG_FILENAME
-    jpeg = rgb
-    if visible is not None:
-        # JPEG has no transparency; whiten missing pixels without changing the COG input.
-        jpeg = rgb.copy()
-        jpeg[~visible] = 255
-    Image.fromarray(jpeg).save(jpeg_path, quality=90)
+    quicklooks.save_png(png_path, rgb, visible)
     write_georeferenced_cog(cog_path, lon, lat, rgb, visible)
-    return jpeg_path, cog_path
+    return png_path, cog_path
 
 
 async def generate_quicklooks(

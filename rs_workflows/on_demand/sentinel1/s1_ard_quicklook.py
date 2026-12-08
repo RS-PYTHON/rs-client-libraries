@@ -28,8 +28,8 @@ speckle), converted to decibels, then warped on the grid:
   first row and last column, last row and last column, last row and first column.
 
 With two polarizations, e.g. VV and VH, the RGB channels are the co-polarization, the cross-polarization and their
-ratio, in decibels. With a single polarization, the quicklook is in grey levels. The pixels without data are white in
-the JPEG and transparent (nodata) in the COG.
+ratio, in decibels. With a single polarization, the quicklook is in grey levels. The pixels without data are
+transparent, in the PNG and in the COG (alpha band).
 """
 
 import math
@@ -38,18 +38,20 @@ from typing import Any
 
 import numpy as np
 import rasterio
-from PIL import Image
 from prefect import flow
 from rasterio.control import GroundControlPoint
+from rasterio.enums import ColorInterp
 from rasterio.transform import Affine, from_origin
 from rasterio.warp import Resampling, reproject
 
 from rs_workflows.on_demand.common.quicklooks import (
     QUICKLOOK_COG_FILENAME,
     QUICKLOOK_CRS,
-    QUICKLOOK_JPEG_FILENAME,
+    QUICKLOOK_PNG_FILENAME,
+    alpha_channel,
     generate_quicklooks,
     normalize_channel,
+    save_png,
 )
 from rs_workflows.utils.prefect import get_logger
 
@@ -233,7 +235,7 @@ def build_mosaic(  # pylint: disable=too-many-locals
 
 def build_rgb(mosaics: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """
-    Return the uint8 RGB quicklook of the mosaics in decibels, and the mask of its pixels with data.
+    Return the uint8 RGB quicklook of the mosaics in decibels, and the mask of its pixels with data (0 elsewhere).
 
     With a co-polarization (e.g. VV) and a cross-polarization (e.g. VH), the channels are the co-polarization, the
     cross-polarization and their ratio. Otherwise, the first polarization is shown in grey levels.
@@ -248,10 +250,8 @@ def build_rgb(mosaics: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     visible = np.any([np.isfinite(channel) for channel in channels], axis=0)
     if not visible.any():
         raise ValueError("The product contains no valid backscatter in the quicklook area")
-    # The pixels with data are scaled from 1 to 255: 0 is the nodata value of the COG, a black pixel with data must
-    # not become transparent
     rgb = np.stack(
-        [np.nan_to_num(1 + normalize_channel(channel) * 254, nan=1.0).astype("uint8") for channel in channels],
+        [np.nan_to_num(normalize_channel(channel) * 255, nan=0.0).astype("uint8") for channel in channels],
         axis=2,
     )
     rgb[~visible] = 0
@@ -259,17 +259,14 @@ def build_rgb(mosaics: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def write_quicklooks(product, item, output_dir: Path) -> tuple[Path, Path]:
-    """Write the JPEG and the georeferenced COG quicklooks of a Sentinel-1 ARD product."""
+    """Write the PNG and the georeferenced COG quicklooks of a Sentinel-1 ARD product."""
     kind = get_product_kind(item)
     west, north, resolution, width, height = get_quicklook_grid(item.bbox)
     transform = from_origin(west, north, resolution, resolution)
     rgb, visible = build_rgb(build_mosaic(product, kind, transform, resolution, (height, width)))
 
-    jpeg_path = output_dir / QUICKLOOK_JPEG_FILENAME
-    jpeg = rgb.copy()
-    # JPEG has no transparency: whiten the pixels without data
-    jpeg[~visible] = 255
-    Image.fromarray(jpeg).save(jpeg_path, quality=90)
+    png_path = output_dir / QUICKLOOK_PNG_FILENAME
+    save_png(png_path, rgb, visible)
 
     cog_path = output_dir / QUICKLOOK_COG_FILENAME
     with rasterio.open(
@@ -278,15 +275,16 @@ def write_quicklooks(product, item, output_dir: Path) -> tuple[Path, Path]:
         driver="COG",
         height=height,
         width=width,
-        count=3,
+        count=4,
         dtype="uint8",
         crs=QUICKLOOK_CRS,
         transform=transform,
         compress="deflate",
-        nodata=0,
     ) as destination:
-        destination.write(np.moveaxis(rgb, 2, 0))
-    return jpeg_path, cog_path
+        # The fourth band is the alpha band: the pixels without data are transparent
+        destination.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+        destination.write(np.moveaxis(np.dstack([rgb, alpha_channel(rgb.shape, visible)]), 2, 0))
+    return png_path, cog_path
 
 
 @flow(name="generate-s1-ard-quicklooks")

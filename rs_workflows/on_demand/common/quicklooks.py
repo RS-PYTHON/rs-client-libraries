@@ -21,22 +21,23 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 from sentineltoolbox.api import S3BucketCredentials, open_datatree
 
 from rs_common import prefect_utils
 from rs_workflows.flow_utils import FlowEnv, FlowEnvArgs
 from rs_workflows.utils.prefect import get_logger
 
-JPEG_MEDIA_TYPE = "image/jpeg"
+PNG_MEDIA_TYPE = "image/png"
 COG_MEDIA_TYPE = "image/tiff; application=geotiff; profile=cloud-optimized"
-QUICKLOOK_JPEG_FILENAME = "quicklook.jpg"
+QUICKLOOK_PNG_FILENAME = "quicklook.png"
 QUICKLOOK_COG_FILENAME = "quicklook.tif"
 ZARR_MEDIA_TYPE = "application/vnd+zarr"
 PROJECTION_EXTENSION = "https://stac-extensions.github.io/projection/v2.0.0/schema.json"
 # Use one browser-friendly CRS for every georeferenced quicklook.
 QUICKLOOK_CRS = "EPSG:4326"
 
-# Function writing the JPEG and COG quicklooks of a product (data tree read from its Zarr asset, STAC item) in a
+# Function writing the PNG and COG quicklooks of a product (data tree read from its Zarr asset, STAC item) in a
 # directory, and returning their paths.
 QuicklookWriter = Callable[[Any, Any, Path], tuple[Path, Path]]
 
@@ -46,6 +47,19 @@ def normalize_channel(values):
     vmin, vmax = np.nanpercentile(values, [2, 98])
     # Resulting NaNs are converted to zero intensity when the caller builds the uint8 image.
     return np.clip((values - vmin) / (vmax - vmin), 0, 1)
+
+
+def alpha_channel(shape: tuple[int, ...], visible=None) -> np.ndarray:
+    """Return the uint8 alpha channel of a quicklook: opaque (255) where there is data, transparent (0) elsewhere."""
+    if visible is None:
+        return np.full(shape[:2], 255, dtype="uint8")
+    return np.where(visible, 255, 0).astype("uint8")
+
+
+def save_png(path: Path, rgb: np.ndarray, visible=None) -> None:
+    """Save the RGB pixels of a quicklook as a PNG, with transparent pixels where there is no data."""
+    rgba = np.dstack([rgb, alpha_channel(rgb.shape, visible)])
+    Image.fromarray(rgba, "RGBA").save(path, optimize=True)
 
 
 def get_zarr_href(item) -> str:
@@ -103,11 +117,11 @@ async def generate_quicklooks(
 
             # Local files are temporary and are removed after their upload completes.
             with tempfile.TemporaryDirectory() as temporary_dir:
-                jpeg_path, cog_path = write_quicklooks(product, item, Path(temporary_dir))
+                png_path, cog_path = write_quicklooks(product, item, Path(temporary_dir))
                 # Store quicklooks under the source product prefix in object storage.
-                jpeg_href = f"{product_href}/{QUICKLOOK_JPEG_FILENAME}"
+                png_href = f"{product_href}/{QUICKLOOK_PNG_FILENAME}"
                 cog_href = f"{product_href}/{QUICKLOOK_COG_FILENAME}"
-                await prefect_utils.s3_upload_file(jpeg_path, jpeg_href)
+                await prefect_utils.s3_upload_file(png_path, png_href)
                 await prefect_utils.s3_upload_file(cog_path, cog_href)
 
             # Release the current product before opening the next one.
@@ -115,10 +129,10 @@ async def generate_quicklooks(
 
             # Describe both uploaded files as STAC thumbnail assets.
             assets = {
-                QUICKLOOK_JPEG_FILENAME: {
-                    "href": jpeg_href,
+                QUICKLOOK_PNG_FILENAME: {
+                    "href": png_href,
                     "roles": ["thumbnail"],
-                    "type": JPEG_MEDIA_TYPE,
+                    "type": PNG_MEDIA_TYPE,
                 },
                 QUICKLOOK_COG_FILENAME: {
                     "href": cog_href,
@@ -139,7 +153,7 @@ async def generate_quicklooks(
             )
             logger.info("Quicklooks added to catalog item %s", item_id)
             results[item_id] = {
-                QUICKLOOK_JPEG_FILENAME: jpeg_href,
+                QUICKLOOK_PNG_FILENAME: png_href,
                 QUICKLOOK_COG_FILENAME: cog_href,
             }
 

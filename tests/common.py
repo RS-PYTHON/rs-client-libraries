@@ -194,6 +194,7 @@ RUNNER_ONLY_MODULES = (
     "sentineltoolbox.api",
     "rasterio",
     "rasterio.control",
+    "rasterio.enums",
     "rasterio.transform",
     "rasterio.warp",
 )

@@ -146,18 +146,24 @@ def ctx(mocker, monkeypatch):
     return SimpleNamespace(item=item, catalog=catalog, toolbox=toolbox.api, rasterio=rasterio, upload=upload)
 
 
-async def test_generate_csl_quicklooks(ctx):
-    """Mosaic the bursts of a CSL product, georeferenced from their corners, upload the quicklooks and register them."""
-    images = {}
+def _inspect_png_upload(images: dict):
+    """Return a mocked upload that reads the real PNG in images, before the flow removes its temporary directory."""
 
-    # Inspect the real JPEG during upload, before the flow removes its temporary directory.
     async def inspect_upload(path, href):
         assert href == f"{PRODUCT_HREF}/{path.name}"
-        if path.suffix == ".jpg":
+        if path.suffix == ".png":
             with Image.open(path) as image:
-                images["jpeg"] = np.asarray(image.convert("RGB"))
+                assert image.mode == "RGBA"
+                images["png"] = np.asarray(image)
 
-    ctx.upload.side_effect = inspect_upload
+    return inspect_upload
+
+
+async def test_generate_csl_quicklooks(ctx):
+    """Mosaic the bursts of a CSL product, georeferenced from their corners, upload the quicklooks and register them."""
+    images: dict[str, np.ndarray] = {}
+
+    ctx.upload.side_effect = _inspect_png_upload(images)
     result = await s1q.generate_s1_ard_quicklooks.fn(OWNER, [{"id": "product", "collection": COLLECTION}])
 
     ctx.catalog.get_item.assert_called_once_with(COLLECTION, "product", owner_id=OWNER)
@@ -189,28 +195,32 @@ async def test_generate_csl_quicklooks(ctx):
     np.testing.assert_allclose(reproject.call_args_list[0].kwargs["source"], 0, atol=1e-5)
     np.testing.assert_allclose(reproject.call_args_list[1].kwargs["source"], -10, atol=1e-5)
 
-    # COG of the RGB mosaic, with 0 as nodata
+    # COG of the RGB mosaic, with an alpha band
     cog = ctx.rasterio.open.return_value.__enter__.return_value
     ctx.rasterio.open.assert_called_once()
     assert ctx.rasterio.open.call_args.kwargs == {
         "driver": "COG",
         "height": HEIGHT,
         "width": WIDTH,
-        "count": 3,
+        "count": 4,
         "dtype": "uint8",
         "crs": "EPSG:4326",
         "transform": ctx.rasterio.transform.from_origin.return_value,
         "compress": "deflate",
-        "nodata": 0,
     }
-    rgb = cog.write.call_args.args[0]
-    assert rgb.shape == (3, HEIGHT, WIDTH)
-    # Red (VV) and green (VH): the darker burst at the west, the brighter one at the east (scaled from 1 to 255)
-    np.testing.assert_array_equal(rgb[:2, 0, 0], [1, 1])
-    np.testing.assert_array_equal(rgb[:2, 0, -1], [255, 255])
-    assert images["jpeg"].shape == (HEIGHT, WIDTH, 3)
+    color = s1q.ColorInterp
+    assert cog.colorinterp == [color.red, color.green, color.blue, color.alpha]
+    rgba = cog.write.call_args.args[0]
+    assert rgba.shape == (4, HEIGHT, WIDTH)
+    # Red (VV) and green (VH): the darker burst at the west, the brighter one at the east
+    np.testing.assert_array_equal(rgba[:2, 0, 0], [0, 0])
+    np.testing.assert_array_equal(rgba[:2, 0, -1], [255, 255])
+    # The bursts cover the whole quicklook: it is opaque, even where the data is black
+    assert (rgba[3] == 255).all()
+    # Same pixels in the PNG
+    np.testing.assert_array_equal(images["png"], np.moveaxis(rgba, 0, 2))
 
-    href = {name: f"{PRODUCT_HREF}/{name}" for name in ("quicklook.jpg", "quicklook.tif")}
+    href = {name: f"{PRODUCT_HREF}/{name}" for name in ("quicklook.png", "quicklook.tif")}
     ctx.catalog.patch_item.assert_called_once()
     patch_values = ctx.catalog.patch_item.call_args.args[2]
     assert patch_values["assets"]["quicklook.tif"]["proj:code"] == "EPSG:4326"
@@ -222,6 +232,8 @@ async def test_generate_nrb_quicklooks(ctx):
     """The tiles of a NRB product are warped from their map projection and x/y coordinates."""
     ctx.item.properties["product:type"] = "S01SIWNRB"
     ctx.toolbox.open_datatree.return_value = _nrb_product()
+    images: dict[str, np.ndarray] = {}
+    ctx.upload.side_effect = _inspect_png_upload(images)
 
     await s1q.generate_s1_ard_quicklooks.fn(OWNER, [{"id": "product", "collection": "s01siwnrb"}])
 
@@ -234,6 +246,12 @@ async def test_generate_nrb_quicklooks(ctx):
     # Transform from the center of the first pixel and the spacing of the coordinates
     ctx.rasterio.transform.Affine.assert_called_with(20.0, 0.0, 300000.0, 0.0, -20.0, 4900020.0)
     ctx.catalog.patch_item.assert_called_once()
+    # The tile fills the west half of the quicklook: the east half has no data and is transparent
+    rgba = ctx.rasterio.open.return_value.__enter__.return_value.write.call_args.args[0]
+    half = WIDTH // 2
+    assert (rgba[3, :, :half] == 255).all()
+    assert (rgba[:, :, half:] == 0).all()
+    np.testing.assert_array_equal(images["png"], np.moveaxis(rgba, 0, 2))
 
 
 async def test_generate_quicklooks_of_the_last_acquisition(ctx):
