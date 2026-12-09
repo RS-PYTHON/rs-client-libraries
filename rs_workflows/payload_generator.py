@@ -730,7 +730,7 @@ def get_io(
     return inputs, outputs
 
 
-def _adf_payload_ids(adfs: list[tuple[str, str, str]]) -> dict[str, list[tuple[str, str, str]]]:
+def adf_payload_ids(adfs: list[tuple[str, str, str]]) -> dict[str, list[tuple[str, str, str]]]:
     """
     Give a payload identifier to each ADF.
 
@@ -758,10 +758,10 @@ def _adf_payload_ids(adfs: list[tuple[str, str, str]]) -> dict[str, list[tuple[s
 
 
 def _expand_workflow_adfs(workflow_steps: list[WorkflowStep], adfs: list[tuple[str, str, str]]) -> None:
-    """Map the ADFs split into several payload identifiers (see _adf_payload_ids) in the workflow steps."""
+    """Map the ADFs split into several payload identifiers (see adf_payload_ids) in the workflow steps."""
     split_ids = {
         adf_id: [payload_id for payload_id, _, _ in entries]
-        for adf_id, entries in _adf_payload_ids(adfs).items()
+        for adf_id, entries in adf_payload_ids(adfs).items()
         if len(entries) > 1
     }
     for workflow_step in workflow_steps:
@@ -784,7 +784,7 @@ def build_adfs(
     Build a list of AdfConfig objects from input ADF definitions.
 
     Each path gives its own AdfConfig. When several paths share the same ADF name, their identifiers
-    are suffixed with an index (see _adf_payload_ids).
+    are suffixed with an index (see adf_payload_ids).
 
     Args:
         storage_configuration (StorageConfig): Configuration object used to
@@ -797,7 +797,7 @@ def build_adfs(
     """
     result = []
     adfs_name = storage_configuration.default_adfs_storage
-    for entries in _adf_payload_ids(adfs).values():
+    for entries in adf_payload_ids(adfs).values():
         for adfs_id, adfs_type, path in entries:
             store_params = deepcopy(storage_configuration.get_store_params(adfs_name))
             if storage_configuration.get_storage_kind(adfs_name) == "obs":

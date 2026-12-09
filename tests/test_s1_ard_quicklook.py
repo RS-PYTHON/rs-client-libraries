@@ -347,3 +347,13 @@ def test_artifact_key_is_a_valid_prefect_key():
         shared.artifact_key("S01SIWCSL_20260420T060000_0025_A123_S000_5D0E.zarr")
         == "quicklook-s01siwcsl-20260420t060000-0025-a123-s000-5d0e-zarr"
     )
+
+
+def test_get_zarr_href_prefers_the_product_to_its_sub_products():
+    """The quicklook is generated from the Zarr product, not from the assets of its sub-products (e.g. NRB tiles),
+    whatever their order in the item, as the catalog doesn't keep it."""
+    item = Item("product", None, None, datetime(2026, 4, 8, tzinfo=timezone.utc), {})
+    item.add_asset("TILE_30TYN", Asset(f"{PRODUCT_HREF}/TILE_30TYN", media_type="application/vnd+zarr", roles=["data"]))
+    item.add_asset("product.zarr", Asset(PRODUCT_HREF, media_type="application/vnd+zarr", roles=["data", "metadata"]))
+
+    assert shared.get_zarr_href(item) == PRODUCT_HREF
