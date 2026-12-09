@@ -183,9 +183,17 @@ async def test_process_s1ard_without_reference_date_reads_the_reference_db(mocke
     item_collection = _items("IW", "IW")
     dpr_mock = _patch(mocker, item_collection)
     check, publish = _patch_reference_db(mocker)
-    find = mocker.patch.object(s1_ard, "_find_reference_db", new=AsyncMock(return_value=REFERENCE_DB_PATH))
-    dpr_mock.side_effect = lambda *args, **kwargs: seen.append(s1_ard.S1ARD_REFERENCE_DB_PATH.get())
-    seen: list[str | None] = []
+    reference_db_item = MagicMock()
+    find = mocker.patch.object(
+        s1_ard,
+        "_find_reference_db",
+        new=AsyncMock(return_value=(REFERENCE_DB_PATH, reference_db_item)),
+    )
+    # The generic flow reads the folder and the item of the REFERENCE_DB from the context variables
+    dpr_mock.side_effect = lambda *args, **kwargs: seen.append(
+        (s1_ard.S1ARD_REFERENCE_DB_PATH.get(), s1_ard.S1ARD_REFERENCE_DB_ITEM.get()),
+    )
+    seen: list[tuple] = []
 
     await s1_ard.process_s1ard.fn([SLC_IW_1, SLC_IW_2], None, ENV_ARGS, None, "my-reference-db")
 
@@ -199,8 +207,9 @@ async def test_process_s1ard_without_reference_date_reads_the_reference_db(mocke
     assert check.call_args.args[1] == [s1_ard.REFERENCE_DB_COLLECTION]
     find.assert_awaited_once()
     assert find.call_args.args[1:] == (item_collection.items, "my-reference-db")
-    assert seen == [REFERENCE_DB_PATH]
+    assert seen == [(REFERENCE_DB_PATH, reference_db_item)]
     assert s1_ard.S1ARD_REFERENCE_DB_PATH.get() is None
+    assert s1_ard.S1ARD_REFERENCE_DB_ITEM.get() is None
     publish.assert_not_awaited()
 
 
@@ -209,7 +218,11 @@ async def test_process_s1ard_from_reference_db_pipeline(mocker, pipeline):
     """The pipeline that reads the REFERENCE_DB is the given pipeline with the _FROM_REFERENCE_DB suffix, once."""
     dpr_mock = _patch(mocker, _items("EW"), processor_settings(pipeline=pipeline))
     _patch_reference_db(mocker)
-    mocker.patch.object(s1_ard, "_find_reference_db", new=AsyncMock(return_value=REFERENCE_DB_PATH))
+    mocker.patch.object(
+        s1_ard,
+        "_find_reference_db",
+        new=AsyncMock(return_value=(REFERENCE_DB_PATH, MagicMock())),
+    )
 
     await s1_ard.process_s1ard.fn([SLC_IW_1], None, ENV_ARGS)
 
@@ -295,8 +308,10 @@ async def test_process_s1ard_reference(mocker):
     check, publish = _patch_reference_db(mocker)
     emit_quicklook_event = mocker.patch.object(s1_ard, "emit_quicklook_event")
     # The generic flow reads the folder of the REFERENCE_DB from the context variable
-    dpr_mock.side_effect = lambda *args, **kwargs: seen.append(s1_ard.S1ARD_REFERENCE_DB_PATH.get())
-    seen: list[str | None] = []
+    dpr_mock.side_effect = lambda *args, **kwargs: seen.append(
+        (s1_ard.S1ARD_REFERENCE_DB_PATH.get(), s1_ard.S1ARD_REFERENCE_DB_ITEM.get()),
+    )
+    seen: list[tuple] = []
 
     await s1_ard.process_s1ard_reference.fn(SLC_IW_1, ENV_ARGS)
 
@@ -306,7 +321,8 @@ async def test_process_s1ard_reference(mocker):
     assert kwargs["pipeline"] == "ARD_REFERENCE_PIPELINE"
     check.assert_awaited_once()
     assert check.call_args.args[1] == [s1_ard.REFERENCE_DB_COLLECTION]
-    assert seen == [REFERENCE_DB_PATH]
+    # The reference pipeline writes the REFERENCE_DB: its products are not derived from it
+    assert seen == [(REFERENCE_DB_PATH, None)]
     assert s1_ard.S1ARD_REFERENCE_DB_PATH.get() is None
     publish.assert_awaited_once()
     assert publish.call_args.args[1:] == (REFERENCE_DB_PATH, item_collection.items[0])
@@ -400,7 +416,9 @@ async def test_find_reference_db(mocker):
     flow_env, catalog_client = _patch_catalog_client(mocker, ItemCollection([reference_db_item]))
     slc_items = [_track_item(), _track_item()]
 
-    assert await s1_ard._find_reference_db(flow_env, slc_items, None) == REFERENCE_DB_PATH
+    path, found_item = await s1_ard._find_reference_db(flow_env, slc_items, None)
+    assert path == REFERENCE_DB_PATH
+    assert found_item.to_dict() == reference_db_item.to_dict()
 
     kwargs = catalog_client.search.call_args.kwargs
     assert kwargs["collections"] == ["s01_adf_refdb"]
@@ -421,13 +439,17 @@ async def test_find_reference_db_not_found(mocker, found):
 async def test_find_reference_db_given_as_parameter(mocker):
     """The REFERENCE_DB given as parameter is read from the catalog, without search."""
     flow_env, catalog_client = _patch_catalog_client(mocker, None)
+    reference_db_item = MagicMock()
     resolve = mocker.patch.object(
         s1_ard,
         "resolve_stac_input_path",
-        return_value=(MagicMock(), REFERENCE_DB_PATH),
+        return_value=(reference_db_item, REFERENCE_DB_PATH),
     )
 
-    assert await s1_ard._find_reference_db(flow_env, [_track_item()], REFERENCE_DB_UUID) == REFERENCE_DB_PATH
+    assert await s1_ard._find_reference_db(flow_env, [_track_item()], REFERENCE_DB_UUID) == (
+        REFERENCE_DB_PATH,
+        reference_db_item,
+    )
 
     resolve.assert_called_once_with(catalog_client, "s01_adf_refdb", REFERENCE_DB_UUID)
     catalog_client.search.assert_not_called()

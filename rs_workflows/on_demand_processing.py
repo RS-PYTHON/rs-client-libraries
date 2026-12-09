@@ -53,6 +53,7 @@ from rs_workflows.payload_builder import (
     replace_external_variables,
 )
 from rs_workflows.payload_generator import (
+    adf_payload_ids,
     generate_payload,
     resolve_stac_input_path,
 )
@@ -74,6 +75,9 @@ TASK_TABLE_SCHEMA = osp.realpath(osp.join(osp.dirname(__file__), "../config/Task
 # reference pipeline writes it, or where the other pipelines read it, see build_and_generate_payload().
 # Declared here and not in the s1_ard module, that imports this module.
 S1ARD_REFERENCE_DB_PATH: ContextVar[str | None] = ContextVar("s1ard_reference_db_path", default=None)
+# HACK for S1-ARD: STAC item of the REFERENCE_DB read by the processor, from which its products are derived. None for
+# the reference pipeline, that writes the REFERENCE_DB.
+S1ARD_REFERENCE_DB_ITEM: ContextVar[Item | None] = ContextVar("s1ard_reference_db_item", default=None)
 
 
 def build_dask_dashboard_url_message(cluster_instance: str | None) -> str:
@@ -596,6 +600,28 @@ async def dpr_processing(
         return cast(list[dict[str, Any]], published_items)
 
 
+def add_adf_payload_sources(
+    source_items: dict[str, list[Item | str]],
+    adfs: set[tuple[str, str, str]],
+    adf_path_items: dict[tuple[str, str], list[Item]],
+) -> None:
+    """
+    Add the lineage sources of the ADFs that share a name, by their identifier in the payload.
+
+    These ADFs have their own identifier in the payload, e.g. ETAD_1 and ETAD_2 for the ETAD of each input SLC (see
+    adf_payload_ids), and the lineage of the outputs gives these identifiers, not the ADF name.
+
+    Args:
+        source_items: Lineage sources by ADF name or payload identifier, updated.
+        adfs: ADFs of the payload: name, type and path.
+        adf_path_items: Items of each ADF path, by ADF name and path.
+    """
+    for name, entries in adf_payload_ids(list(adfs)).items():
+        for payload_id, _, path in entries:
+            if payload_id != name and (items := adf_path_items.get((name, path))):
+                source_items[payload_id] = list(items)
+
+
 def build_and_generate_payload(
     logger,
     flow_env: FlowEnv,
@@ -697,6 +723,8 @@ def build_and_generate_payload(
 
     # Set of ADFS. Each tuple includes the adfs name, type and the s3/https storage path
     adfs: set[tuple[str, str, str]] = set()
+    # Items of each ADF path, by ADF name and path
+    adf_path_items: dict[tuple[str, str], list[Item]] = {}
     for name, adf_type, (status, item_collection) in aux_items:
         for item in item_collection.items:
             source_items.setdefault(name, []).append(item)
@@ -708,6 +736,7 @@ def build_and_generate_payload(
                 if adf_type == "folder":
                     path = adf_product_root(path, item.id)
                 adfs.add((name, adf_type, path))
+                adf_path_items.setdefault((name, path), []).append(item)
             else:
                 raise ValueError(f"The adf input files {next(iter(item.assets.values()))} was not correctly staged")
 
@@ -716,6 +745,11 @@ def build_and_generate_payload(
         logger.info(f"S1-ARD REFERENCE_DB: {ref_db_path}")
         # The type is not 'folder' on purpose, so that the path is not truncated by build_adfs
         adfs.add(("REFERENCE_DB", "ADF_REFDB", ref_db_path))
+        # The products of the processing are derived from the REFERENCE_DB that it reads
+        if ref_db_item := S1ARD_REFERENCE_DB_ITEM.get():
+            source_items["REFERENCE_DB"] = [ref_db_item]
+
+    add_adf_payload_sources(source_items, adfs, adf_path_items)
 
     # generate the dpr payload file
     return (

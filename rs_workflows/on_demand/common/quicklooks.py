@@ -94,14 +94,22 @@ async def create_quicklook_artifact(item_id: str, collection_id: str, preview: s
 
 
 def get_zarr_href(item) -> str:
-    """Return the S3 href of the item's Zarr asset."""
+    """
+    Return the S3 href of the item's Zarr asset: the Zarr product with its metadata, rather than the assets of its
+    sub-products (e.g. the MGRS tiles of a S1 ARD NRB product), whatever their order in the item.
+    """
     # Accept either the declared Zarr media type or a conventional .zarr suffix.
-    for asset in item.assets.values():
+    zarr_assets = [
+        asset
+        for asset in item.assets.values()
+        if asset.media_type == ZARR_MEDIA_TYPE or asset.href.rstrip("/").lower().endswith(".zarr")
+    ]
+    zarr_assets.sort(key=lambda asset: "metadata" not in (asset.roles or []))
+    for asset in zarr_assets:
         href = asset.href.rstrip("/")
-        if asset.media_type == ZARR_MEDIA_TYPE or href.lower().endswith(".zarr"):
-            if not href.lower().startswith("s3://"):
-                raise ValueError(f"The Zarr asset must use an S3 href, found: {href!r}")
-            return href
+        if not href.lower().startswith("s3://"):
+            raise ValueError(f"The Zarr asset must use an S3 href, found: {href!r}")
+        return href
     raise ValueError(f"Catalog item {item.id!r} has no Zarr asset")
 
 

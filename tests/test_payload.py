@@ -16,6 +16,7 @@
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -23,6 +24,7 @@ import pytest
 import pytest_responses  # pylint: disable=unused-import # noqa: F401 # used to avoid adding @responses.activate
 import yaml
 from prefect import flow
+from pystac import Item
 
 from rs_common.logging import Logging
 from rs_workflows import (
@@ -186,10 +188,18 @@ async def test_whole_payload(
     if pipeline == "ARD_REFERENCE_PIPELINE":
         reference_db_path = f"s3://{RSPY_CATALOG_BUCKET}/{OWNER_ID}/s01_adf_refdb/{uuid4()}"
     token = on_demand_processing.S1ARD_REFERENCE_DB_PATH.set(reference_db_path)
+    # The nominal pipelines read the REFERENCE_DB item, from which their products are derived
+    reference_db_item = Item("refdb", None, None, datetime(2026, 4, 8), {}) if reference_db_path else None
+    item_token = on_demand_processing.S1ARD_REFERENCE_DB_ITEM.set(reference_db_item)
     try:
-        payload, _source_items = await from_a_flow()
+        payload, source_items = await from_a_flow()
     finally:
+        on_demand_processing.S1ARD_REFERENCE_DB_ITEM.reset(item_token)
         on_demand_processing.S1ARD_REFERENCE_DB_PATH.reset(token)
+    if reference_db_item:
+        assert source_items["REFERENCE_DB"] == [reference_db_item]
+    else:
+        assert "REFERENCE_DB" not in source_items
     payload_dict = payload.dump(reveal_secrets=True)
 
     # Remove random uuids from output paths, keeping their extension, e.g. .zarr: the uuid of the S3 outputs, or the
@@ -216,3 +226,20 @@ async def test_whole_payload(
     with open(CONFIG_DIR / f"reference-payload-{payload_filename}-{pipeline}.yml", encoding="utf-8") as opened:
         reference = yaml.safe_load(opened)
     assert payload_dict == reference
+
+
+def test_add_adf_payload_sources():
+    """The ADFs that share a name are lineage sources by their payload identifier, e.g. ETAD_1 and ETAD_2."""
+    etad_1, etad_2, dem = (Item(name, None, None, datetime(2026, 4, 8), {}) for name in ("etad1", "etad2", "dem"))
+    adfs = {("ETAD", "folder", "s3://b/etad/2"), ("ETAD", "folder", "s3://b/etad/1"), ("DEM", "folder", "https://dem")}
+    adf_path_items = {
+        ("ETAD", "s3://b/etad/1"): [etad_1],
+        ("ETAD", "s3://b/etad/2"): [etad_2],
+        ("DEM", "https://dem"): [dem],
+    }
+    source_items: dict = {"ETAD": [etad_2, etad_1], "DEM": [dem]}
+
+    on_demand_processing.add_adf_payload_sources(source_items, adfs, adf_path_items)
+
+    # The paths are sorted to number the ADFs, as in the payload
+    assert source_items == {"ETAD": [etad_2, etad_1], "DEM": [dem], "ETAD_1": [etad_1], "ETAD_2": [etad_2]}

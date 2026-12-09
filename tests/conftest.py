@@ -1108,8 +1108,9 @@ def _mocked_processor_output(mocker, mocked_s3, mocked_processor_log) -> tuple[s
         # default to flat path for compatibility with other tests.
         # test_dpr_processing will update this with UUIDs.
         stac_data = zattrs_data["stac_discovery"]
+        # The item ID is the product ID given by the processor, the asset is named after the Zarr store
         expected_item = Item(
-            id=product_name,
+            id=stac_data["id"],
             geometry=stac_data["geometry"],
             bbox=stac_data["bbox"],
             datetime=datetime.datetime.fromisoformat(stac_data["properties"]["datetime"]),
@@ -1124,7 +1125,7 @@ def _mocked_processor_output(mocker, mocked_s3, mocked_processor_log) -> tuple[s
                 ),
             },
         )
-        expected_items[product_name] = expected_item.to_dict()
+        expected_items[expected_item.id] = expected_item.to_dict()
 
     return base_s3_path, expected_items
 

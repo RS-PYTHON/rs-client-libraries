@@ -14,6 +14,7 @@
 """test of helper functions for dpr_flow.py"""
 
 import datetime
+import json
 import typing
 
 import pytest
@@ -22,12 +23,17 @@ from pystac import Item
 
 from rs_client.ogcapi import dpr_client
 from rs_client.ogcapi.dpr_client import ClusterInfo, DprProcessor
+from rs_workflows import dpr_flow
 from rs_workflows.dpr_flow import (
+    build_sub_product_assets,
     clean_paths,
     compute_eopf_origin_datetime,
     create_stac_item,
     find_zarr_stores,
     find_zarr_zip,
+    get_stac_extensions,
+    remove_credentials_from_zarr_metadata,
+    remove_url_credentials,
     run_processor,
     s3_list,
     update_eopf_assets,
@@ -42,6 +48,15 @@ from tests.conftest import MOCKED_BUCKET, OWNER_ID
 from tests.test_utils import setup_worklow_test_env
 
 CLUSTER_INFO = ClusterInfo("", "", "", "")
+
+EDH_URL = "https://edh:edh_key_secret@api.earthdatahub.destine.eu/copernicus-dem/GLO-30-v1.zarr"
+EDH_URL_WITHOUT_CREDENTIALS = "https://api.earthdatahub.destine.eu/copernicus-dem/GLO-30-v1.zarr"
+
+
+@pytest.fixture(autouse=True)
+def _no_metadata_cleaning(mocker):
+    """Most tests list Zarr files that don't exist: don't read them to remove the credentials of their URLs."""
+    mocker.patch("rs_workflows.dpr_flow.remove_credentials_from_zarr_metadata", return_value=[])
 
 
 def mock_zarr_groups(mocker, *group_uris: str):
@@ -1097,3 +1112,192 @@ def test_empty_creation_time_is_omitted(created):
     else:
         assert properties["created"] == created
     assert properties["datetime"] == "2020-01-21T05:09:11Z"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (EDH_URL, EDH_URL_WITHOUT_CREDENTIALS),
+        (
+            f'{{"adfs": ["{EDH_URL}", "s3://bucket/etad"]}}',
+            f'{{"adfs": ["{EDH_URL_WITHOUT_CREDENTIALS}", "s3://bucket/etad"]}}',
+        ),
+        ("https://user@host/path", "https://host/path"),
+        ("s3://bucket/key@2x.png", "s3://bucket/key@2x.png"),
+        ("mail me at user@example.com", "mail me at user@example.com"),
+    ],
+)
+def test_remove_url_credentials(text, expected):
+    """The user and password of the URLs are removed, the other '@' are kept."""
+    assert remove_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_remove_credentials_from_zarr_metadata(mocked_s3, tmp_path, zarr_format):
+    """The credentials written by the processor in the attributes of its product and sub-products are removed."""
+    product = tmp_path / "product.zarr"
+    root = zarr.open_group(str(product), mode="w", zarr_format=zarr_format)
+    history = {"Sentinel-1 ARD NRB Product": [{"adfs": [EDH_URL, "s3://bucket/etad"]}]}
+    root.attrs.update({"processing_history": history, "stac_discovery": {"id": "P"}})
+    tile = root.create_group("TILE")
+    tile.attrs.update({"processing_history": history})
+    tile.create_array("data", shape=(2,), dtype="int8")
+    # Upload the product written by the processor
+    mocked_s3.create_bucket(Bucket="my-bucket")
+    keys = [f"out/{path.relative_to(tmp_path).as_posix()}" for path in sorted(product.rglob("*")) if path.is_file()]
+    for key in keys:
+        mocked_s3.upload_file(str(tmp_path / key.removeprefix("out/")), "my-bucket", key)
+    files = [f"s3://my-bucket/{key}" for key in keys]
+
+    cleaned = remove_credentials_from_zarr_metadata(files)
+
+    metadata_name = ".zattrs" if zarr_format == 2 else "zarr.json"
+    assert sorted(cleaned) == sorted(
+        [f"s3://my-bucket/out/product.zarr/{metadata_name}", f"s3://my-bucket/out/product.zarr/TILE/{metadata_name}"],
+    )
+    # Download the cleaned product
+    downloaded = tmp_path / "downloaded"
+    for key in keys:
+        (downloaded / key).parent.mkdir(parents=True, exist_ok=True)
+        mocked_s3.download_file("my-bucket", key, str(downloaded / key))
+        assert b"edh_key_secret" not in (downloaded / key).read_bytes()
+    expected = {"Sentinel-1 ARD NRB Product": [{"adfs": [EDH_URL_WITHOUT_CREDENTIALS, "s3://bucket/etad"]}]}
+    reopened = zarr.open_group(str(downloaded / "out" / "product.zarr"), mode="r")
+    assert reopened.attrs["processing_history"] == expected
+    assert reopened["TILE"].attrs["processing_history"] == expected
+    # The files without credentials are not written again
+    assert not remove_credentials_from_zarr_metadata(files)
+
+
+def test_remove_credentials_from_zarr_metadata_on_s3(mocked_s3):
+    """The metadata files are read and written in the object storage."""
+    mocked_s3.create_bucket(Bucket="my-bucket")
+    content = json.dumps({"attributes": {"processing_history": {"adfs": [EDH_URL]}}})
+    mocked_s3.put_object(Bucket="my-bucket", Key="out/P.zarr/zarr.json", Body=content)
+    mocked_s3.put_object(Bucket="my-bucket", Key="out/P.zarr/data/c/0", Body=b"\x00edh:x@")
+
+    cleaned = remove_credentials_from_zarr_metadata(
+        ["s3://my-bucket/out/P.zarr/zarr.json", "s3://my-bucket/out/P.zarr/data/c/0"],
+    )
+
+    assert cleaned == ["s3://my-bucket/out/P.zarr/zarr.json"]
+    written = json.loads(mocked_s3.get_object(Bucket="my-bucket", Key="out/P.zarr/zarr.json")["Body"].read())
+    assert written == {"attributes": {"processing_history": {"adfs": [EDH_URL_WITHOUT_CREDENTIALS]}}}
+    # The data chunks are not read
+    assert mocked_s3.get_object(Bucket="my-bucket", Key="out/P.zarr/data/c/0")["Body"].read() == b"\x00edh:x@"
+
+
+def test_get_stac_extensions():
+    """The extensions of the processor are kept once, with the right URL of the EOPF extension."""
+    feature = {
+        "stac_extensions": [
+            "https://stac-extensions.github.io/eopf/v1.2.0/schema.json",
+            "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
+            "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
+            None,
+        ],
+    }
+    assert get_stac_extensions(feature) == [
+        "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+        "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
+    ]
+    assert not get_stac_extensions({})
+
+
+def test_build_sub_product_assets():
+    """The sub-products of the stac_discovery are resolved in the Zarr product, if the processor wrote them."""
+    zarr_location = "s3://b/out/uuid.zarr/"
+    feature = {
+        "assets": {
+            "TILE_A": {"href": "./TILE_A", "type": "application/vnd+zarr"},
+            "TILE_B": {"href": "TILE_B/", "roles": ["data", "overview"], "proj:code": "EPSG:32631"},
+            "MISSING": {"href": "./MISSING"},
+            "ABSOLUTE": {"href": "s3://other/TILE"},
+            "PARENT": {"href": "../TILE"},
+            "NO_HREF": {"type": "application/vnd+zarr"},
+        },
+    }
+    files = [
+        "s3://b/out/uuid.zarr/zarr.json",
+        "s3://b/out/uuid.zarr/TILE_A/zarr.json",
+        "s3://b/out/uuid.zarr/TILE_B/zarr.json",
+        "s3://b/out/uuid.zarr/MISSING_NOT/zarr.json",
+    ]
+
+    assets = build_sub_product_assets(feature, zarr_location, files)
+
+    assert {name: asset.to_dict() for name, asset in assets.items()} == {
+        "TILE_A": {
+            "href": "s3://b/out/uuid.zarr/TILE_A",
+            "type": "application/vnd+zarr",
+            "title": "TILE_A",
+            "roles": ["data"],
+        },
+        "TILE_B": {
+            "href": "s3://b/out/uuid.zarr/TILE_B",
+            "type": "application/vnd+zarr",
+            "title": "TILE_B",
+            "roles": ["data", "overview"],
+            "proj:code": "EPSG:32631",
+        },
+    }
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_update_eopf_assets_from_stac_discovery(mocker, tmp_path, zarr_format):
+    """The item has the product ID, extensions and sub-products given by the processor, and the credentials of the
+    URLs are removed from the product before its publication."""
+    remove_credentials = mocker.patch("rs_workflows.dpr_flow.remove_credentials_from_zarr_metadata", return_value=[])
+    output = tmp_path / "s01siwnrb"
+    product = output / "1234-uuid.zarr"
+    root = zarr.open_group(str(product), mode="w", zarr_format=zarr_format)
+    root.attrs.update(
+        {
+            "stac_discovery": {
+                "id": "S01SIWNRB_20260408T174632_0027_C132_S286_00E6F6_DV",
+                "stac_extensions": ["https://stac-extensions.github.io/sar/v1.2.0/schema.json"],
+                "properties": {"product:type": "S01SIWNRB", "datetime": "2026-04-08T17:46:46Z"},
+                "geometry": None,
+                "bbox": None,
+                "assets": {"TILE_31TCH": {"href": "./TILE_31TCH", "type": "application/vnd+zarr"}},
+            },
+        },
+    )
+    root.create_group("TILE_31TCH").create_array("vv", shape=(2,), dtype="int8")
+    mocker.patch("rs_workflows.dpr_flow.get_logger", return_value=mocker.Mock())
+    mocker.patch("rs_workflows.dpr_flow.find_zarr_zip", return_value=None)
+    output_files = [str(path) for path in sorted(output.rglob("*")) if path.is_file()]
+    mocker.patch("rs_workflows.dpr_flow.s3_list", return_value=output_files)
+    payload = mocker.Mock()
+    payload.io.output_products = [mocker.Mock(id="nrb", path=str(output))]
+
+    (result,) = update_eopf_assets.fn(mocker.Mock(), [], payload, "s1_ard")
+
+    remove_credentials.assert_called_once_with(output_files)
+
+    item = result.stac_item
+    assert item.id == "S01SIWNRB_20260408T174632_0027_C132_S286_00E6F6_DV"
+    assert item.stac_extensions == ["https://stac-extensions.github.io/sar/v1.2.0/schema.json"]
+    assert {name: asset.href for name, asset in item.assets.items()} == {
+        "1234-uuid.zarr": str(product),
+        "TILE_31TCH": f"{product}/TILE_31TCH",
+    }
+
+
+def test_update_eopf_assets_without_stac_discovery_id(mocker, tmp_path):
+    """Without product ID given by the processor, the item ID is the name of the Zarr store."""
+    output = tmp_path / "output"
+    root = zarr.open_group(str(output / "product"), mode="w")
+    root.attrs.update({"stac_discovery": {"properties": {"datetime": "2026-04-08T17:46:46Z"}, "geometry": None}})
+    mocker.patch("rs_workflows.dpr_flow.get_logger", return_value=mocker.Mock())
+    mocker.patch(
+        "rs_workflows.dpr_flow.s3_list",
+        return_value=[str(path) for path in sorted(output.rglob("*")) if path.is_file()],
+    )
+    payload = mocker.Mock()
+    payload.io.output_products = [mocker.Mock(id="out", path=str(output))]
+
+    (result,) = update_eopf_assets.fn(mocker.Mock(), [], payload, "mockup")
+
+    assert result.stac_item.id == "product"
+    assert dpr_flow.get_stac_extensions({}) == result.stac_item.stac_extensions
