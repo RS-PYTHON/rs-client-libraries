@@ -259,7 +259,7 @@ class StacBase(RsClient):
 
         # Retrieve a list of items
         if items_ids:
-            self.logger.info(f"🔍 Retrieving specific items from collection '{collection_id}'.")
+            self.logger.debug(f"🔍 Retrieving specific items from collection '{collection_id}'.")
 
             # Fetch the items one by one from the collection /items/{item_id} endpoint. Don't call
             # collection.get_items(*items_ids): it searches /search?collections=<collection.id>, but the catalog
