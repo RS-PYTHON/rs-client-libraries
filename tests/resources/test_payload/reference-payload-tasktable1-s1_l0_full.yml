@@ -71,12 +71,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   output_products:
   - id: S01AISRAW
     path: s3://rs-dev-cluster-catalog/toto/s01aisraw/00000000-0000-0000-0000-000000000001
@@ -88,12 +89,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
         max_concurrency: 1
       mode: w
       use_obstore: true
@@ -109,12 +111,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
         max_concurrency: 1
       mode: w
       use_obstore: true
@@ -130,12 +133,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
         max_concurrency: 1
       mode: w
       use_obstore: true
@@ -151,12 +155,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
         max_concurrency: 1
       mode: w
       default_codec: None
@@ -180,12 +185,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   - id: osf
     path: s3://mock-bucket/DCS_01_S1A_20200105072204051312_ch1_DSDB_00000.raw.bin
     adf_params:
@@ -195,12 +201,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
 context_managers: []
 dask_config:
   distributed.worker.local_directory: ~/eopf/output

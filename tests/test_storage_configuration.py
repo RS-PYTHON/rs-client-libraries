@@ -60,6 +60,7 @@ def _config_data():
                     "secret": "${S3_SECRET}",
                     "endpoint_url": "${S3_ENDPOINT}",
                     "region_name": "${S3_REGION}",
+                    "retry_config": {"max_retries": 5, "backoff": {"base": 2}},
                 },
             },
             {"name": "local_disk", "kind": "local_disk", "absolute_path": "/data"},
@@ -128,6 +129,9 @@ def test_get_store_params_s3(secrets):
     # Depending on how secrets are handled (e.g., stripped), check values.
     # The code does .strip("${}") so it looks for keys in secrets dict.
     assert params.storage_options.client_kwargs["endpoint_url"].get_secret_value() == "http://minio"
+    # The other options are passed as they are, in the payload
+    assert params.storage_options.dump()["retry_config"] == {"max_retries": 5, "backoff": {"base": 2}}
+    assert "endpoint_url" not in params.storage_options.dump()
 
 
 def test_get_disk_storage_local_disk(secrets):

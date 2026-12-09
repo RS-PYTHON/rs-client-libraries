@@ -90,7 +90,7 @@
                                     "key",
                                     "secret"
                                 ],
-                                "additionalProperties": false,
+                                "additionalProperties": true,
                                 "properties": {
                                     "key": {
                                         "type": "string"

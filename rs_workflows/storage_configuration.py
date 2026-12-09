@@ -43,6 +43,9 @@ from rs_workflows.payload_template import StorageOptions, StoreParams
 
 VALID_STORAGE_KINDS = ("obs", "shared_disk", "local_disk")
 
+# Options of the obs storages that give the connection to the object storage, from the secrets
+OBS_CONNECTION_OPTIONS = ("key", "secret", "endpoint_url", "region_name")
+
 STORAGE_CONFIG_SCHEMA = osp.realpath(osp.join(osp.dirname(__file__), "../config/StorageConfiguration.schema.json"))
 
 
@@ -124,15 +127,20 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
                     "required 'storage_options' field. This entry will be ignored.",
                 )
             return
+        options = conf["storage_options"]
+        # The other options (e.g. retry_config) depend on the library used by the processor to access the
+        # object storage: they are passed as they are in the payload
+        other_options = {key: value for key, value in options.items() if key not in OBS_CONNECTION_OPTIONS}
         try:
             storage_options = StorageOptions(
                 name=name,
-                key=secrets[conf["storage_options"]["key"].strip("${}")],
-                secret=secrets[conf["storage_options"]["secret"].strip("${}")],
+                key=secrets[options["key"].strip("${}")],
+                secret=secrets[options["secret"].strip("${}")],
                 client_kwargs={
-                    "endpoint_url": secrets[conf["storage_options"]["endpoint_url"].strip("${}")],
-                    "region_name": secrets[conf["storage_options"]["region_name"].strip("${}")],
+                    "endpoint_url": secrets[options["endpoint_url"].strip("${}")],
+                    "region_name": secrets[options["region_name"].strip("${}")],
                 },
+                **other_options,
             )
             self._store_params.append(StoreParams(storage_options=storage_options))
         except KeyError as ke:

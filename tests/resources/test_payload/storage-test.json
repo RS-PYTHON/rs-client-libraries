@@ -49,7 +49,12 @@
                 "key": "${S3_ACCESSKEY}",
                 "secret": "${S3_SECRETKEY}",
                 "endpoint_url": "${S3_ENDPOINT}",
-                "region_name": "${S3_REGION}"
+                "region_name": "${S3_REGION}",
+                "retry_config": {
+                    "max_retries": 5,
+                    "retry_timeout": 60,
+                    "backoff": {"init_backoff": 0.1, "max_backoff": 15, "base": 2}
+                }
             }
         },
         {

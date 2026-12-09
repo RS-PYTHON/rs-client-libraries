@@ -76,12 +76,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   output_products:
   - id: DEM
     path: /my_share_directory/here/00000000-0000-0000-0000-000000000001/DEM.zarr
@@ -101,12 +102,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
         max_concurrency: 1
       mode: w
       use_obstore: true
@@ -122,12 +124,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   - id: ETAD
     path: s3://mock-bucket
     adf_params:
@@ -137,12 +140,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   - id: ORBIT
     path: s3://mock-bucket
     adf_params:
@@ -152,12 +156,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
   - id: REFERENCE_DB
     path: s3://rs-dev-cluster-catalog/toto/s01_adf_refdb/00000000-0000-0000-0000-000000000001
     adf_params:
@@ -167,12 +172,13 @@ io:
         client_kwargs:
           endpoint_url: https://localhost:5000
           region_name: us-east-1
-        config_kwargs:
-          connect_timeout: 30
-          read_timeout: 120
-          retries:
-            mode: standard
-            total_max_attempts: 5
+        retry_config:
+          max_retries: 5
+          retry_timeout: 60
+          backoff:
+            init_backoff: 0.1
+            max_backoff: 15
+            base: 2
 context_managers: []
 dask_config:
   distributed.worker.local_directory: ~/eopf/output
