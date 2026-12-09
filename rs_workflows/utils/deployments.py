@@ -13,25 +13,22 @@
 # limitations under the License.
 
 """
-Run the deployed RS-Python Prefect flows from a notebook or a script, without waiting for them, e.g. to stage
-products from an external STAC catalog then convert them to Zarr.
+Run the deployed RS-Python Prefect flows from a notebook or a script, e.g. to stage products from an external STAC
+catalog then convert them to Zarr.
 
-Use rs_common.prefect_utils.wait_flow_run to wait for the end of a flow run.
+Use rs_common.prefect_utils.wait_flow_run to wait for the end of a flow run started without waiting for it.
 """
 
-import asyncio
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import timedelta
 
-from prefect.client.orchestration import get_client
 from prefect.client.schemas.objects import FlowRun
 from prefect.deployments import arun_deployment
 from pystac import Item
 
 from rs_client.stac.catalog_client import CatalogClient
-from rs_common.prefect_utils import flow_run_url
+from rs_common.prefect_utils import flow_run_url, wait_flow_run
 from rs_workflows.flow_utils import ConversionIn, FlowEnvArgs, FlowGeneratedProduct
 from rs_workflows.utils.prefect import get_logger
 
@@ -50,15 +47,11 @@ class StagingRequest:
             https://stac.dataspace.copernicus.eu/v1/collections/<collection>/items/<item ID>
         collection: Catalog collection where the product is staged.
         asset_names: Assets to stage. Default: all the assets.
-        interval: Delay between the start of this staging run and the start of the next one, depending on the size
-            of the product, so that the external service doesn't reject too many concurrent downloads
-            (e.g. HTTP 429 Too Many Requests).
     """
 
     stac_input: str
     collection: str
     asset_names: list[str] | None = None
-    interval: timedelta = field(default_factory=lambda: timedelta(minutes=1))
 
     @property
     def item_id(self) -> str:
@@ -66,42 +59,51 @@ class StagingRequest:
         return self.stac_input.rstrip("/").rsplit("/", 1)[-1]
 
 
-async def schedule_staging(  # pylint: disable=too-many-arguments
+async def stage_sequentially(  # pylint: disable=too-many-arguments
     catalog_client: CatalogClient,
     staging_requests: list[StagingRequest],
     env: FlowEnvArgs,
     *,
-    start: datetime | None = None,
     deployment: str = STAGING_DEPLOYMENT,
     poll_interval: int = 10,
-) -> dict[str, FlowRun]:
+    wait_interval: timedelta = timedelta(seconds=5),
+) -> AsyncIterator[Item]:
     """
-    Schedule one run of the generic staging flow per product, spaced by the interval of each product, without waiting
-    for them. The products already in their catalog collection are skipped, so it can be called again to stage only
-    the missing products.
+    Stage the products one after the other, with one run of the generic staging flow per product, and yield the
+    catalog item of each product as soon as it is staged, e.g. to start its processing while the next products are
+    staged.
+
+    A single product is downloaded at a time, so that the external service doesn't reject concurrent downloads
+    (e.g. HTTP 429 Too Many Requests from the CDSE), and the staging of the next product starts as soon as the
+    previous one ends, whatever the size of the products. The next staging starts when the caller asks for the next
+    item: the processing of each yielded item must not wait for the end of a long task.
+
+    The products already in their catalog collection are not staged again, their item is yielded immediately, so it
+    can be called again after an error to stage only the missing products.
 
     Args:
         catalog_client: Client of the catalog where the products are staged.
-        staging_requests: The products to stage, in the order of the staging runs.
+        staging_requests: The products to stage, in the order of their staging.
         env: Environment of the staging flow runs: owner of the catalog collections, caller...
-        start: Start time of the first staging run. Default: now.
         deployment: Prefect deployment of the generic staging flow.
         poll_interval: Delay between two checks of the staging job by the flow, in seconds.
+        wait_interval: Delay between two checks of the state of the staging flow run.
 
-    Returns:
-        The scheduled flow run of each product to stage, by item ID.
+    Raises:
+        RuntimeError: If a staging run is not completed (failed, crashed, cancelled...), or if the product is not in
+            the catalog after its staging.
     """
     logger = get_logger()
-    scheduled_runs: dict[str, FlowRun] = {}
-    scheduled_time = start or datetime.now(timezone.utc)
     for request in staging_requests:
 
-        # Skip the products that are already staged
-        if catalog_client.has_item(request.collection, request.item_id, owner_id=env.owner_id):
+        # Products already staged: not staged again
+        item = _get_item(catalog_client, request.collection, request.item_id, env.owner_id)
+        if item is not None:
             logger.info(f"Already staged in {request.collection!r}: {request.item_id}")
+            yield item
             continue
 
-        # Schedule the flow run and return immediately (timeout=0) without waiting for it
+        # Start the staging flow run, then wait for its end before staging the next product
         flow_run = await arun_deployment(
             name=deployment,
             parameters={
@@ -111,82 +113,25 @@ async def schedule_staging(  # pylint: disable=too-many-arguments
                 "asset_names": request.asset_names,
                 "poll_interval": poll_interval,
             },
-            scheduled_time=scheduled_time,
             flow_run_name=f"stage-{request.item_id}",
             timeout=0,
         )
-        scheduled_runs[request.item_id] = flow_run
-        logger.info(
-            f"Staging of {request.item_id} scheduled at {scheduled_time:%Y-%m-%d %H:%M:%S %Z}: "
-            f"{flow_run_url(flow_run.id)}",
-        )
-        scheduled_time += request.interval
-    return scheduled_runs
+        logger.info(f"Staging of {request.item_id}: {flow_run_url(flow_run.id)}")
+        await wait_flow_run(flow_run.id, f"Staging of {request.item_id}", poll_interval=wait_interval)
+
+        # The run is completed: the product is in the catalog now
+        item = _get_item(catalog_client, request.collection, request.item_id, env.owner_id)
+        if item is None:
+            raise RuntimeError(
+                f"The staging of {request.item_id!r} is completed but the product is not in {request.collection!r}: "
+                f"{flow_run_url(flow_run.id)}",
+            )
+        yield item
 
 
-async def wait_staged_items(
-    catalog_client: CatalogClient,
-    collection: str,
-    item_ids: list[str],
-    staging_runs: Mapping[str, FlowRun | UUID | str],
-    *,
-    owner_id: str | None = None,
-    poll_interval: timedelta = timedelta(minutes=1),
-) -> AsyncIterator[Item]:
-    """
-    Yield the item of each product as soon as it is in its catalog collection, in the order of their staging, e.g. to
-    start the processing of each product without waiting for the staging of the others.
-
-    Args:
-        catalog_client: Client of the catalog where the products are staged.
-        collection: Catalog collection where the products are staged.
-        item_ids: IDs of the staged items.
-        staging_runs: Staging flow run (or its ID) of the products not staged yet, by item ID, e.g. returned by
-            schedule_staging.
-        owner_id: Owner of the catalog collection. Default: the owner of the catalog client.
-        poll_interval: Delay between two checks of the staging runs.
-
-    Raises:
-        RuntimeError: If a product is not staged and has no staging run, or if its staging run is not completed,
-            or if the product is not in the catalog after its staging.
-    """
-    logger = get_logger()
-    pending = list(item_ids)
-    async with get_client() as client:
-        while pending:
-            for item_id in list(pending):
-                item = next(iter(catalog_client.get_items(collection, [item_id], owner_id=owner_id)), None)
-
-                # Not staged yet: check the state of its staging run
-                if item is None:
-                    if item_id not in staging_runs:
-                        raise RuntimeError(
-                            f"{item_id!r} is not staged in {collection!r} and its staging is not scheduled",
-                        )
-                    staging_run = staging_runs[item_id]
-                    flow_run_id = staging_run.id if isinstance(staging_run, FlowRun) else UUID(str(staging_run))
-                    flow_run = await client.read_flow_run(flow_run_id)
-                    if not (flow_run.state and flow_run.state.is_final()):
-                        continue
-                    if not flow_run.state.is_completed():
-                        raise RuntimeError(
-                            f"The staging of {item_id!r} ended in the {flow_run.state_name!r} state: "
-                            f"{flow_run_url(flow_run_id)}",
-                        )
-                    # The run is completed: the product is in the catalog now
-                    item = next(iter(catalog_client.get_items(collection, [item_id], owner_id=owner_id)), None)
-                    if item is None:
-                        raise RuntimeError(
-                            f"The staging of {item_id!r} is completed but the product is not in {collection!r}: "
-                            f"{flow_run_url(flow_run_id)}",
-                        )
-
-                pending.remove(item_id)
-                yield item
-
-            if pending:
-                logger.info(f"Wait for the staging of {len(pending)} product(s) in {collection!r}...")
-                await asyncio.sleep(poll_interval.total_seconds())
+def _get_item(catalog_client: CatalogClient, collection: str, item_id: str, owner_id: str | None) -> Item | None:
+    """Return an item of a catalog collection, None if it is not in the catalog."""
+    return next(iter(catalog_client.get_items(collection, [item_id], owner_id=owner_id)), None)
 
 
 async def start_safe_conversion(  # pylint: disable=too-many-arguments

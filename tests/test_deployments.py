@@ -14,13 +14,12 @@
 
 """Unit tests for the helpers that run the deployed Prefect flows."""
 
-from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, Mock
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 from uuid import uuid4
 
 import pytest
 from prefect.client.schemas.objects import FlowRun
-from prefect.states import Completed, Failed, Running
 from pystac import Item
 
 from rs_workflows.flow_utils import FlowEnvArgs, FlowGeneratedProduct
@@ -64,59 +63,55 @@ def _catalog_client(staged: dict[str, list[bool]]) -> Mock:
     return catalog_client
 
 
-def _mock_prefect_client(mocker, flow_runs: dict) -> Mock:
-    """Mock the Prefect client to return the successive states of each flow run, by flow run ID."""
-    client = Mock()
-
-    async def read_flow_run(flow_run_id):
-        states = flow_runs[flow_run_id]
-        state = states.pop(0) if len(states) > 1 else states[0]
-        return Mock(id=flow_run_id, state=state, state_name=state.name)
-
-    client.read_flow_run = AsyncMock(side_effect=read_flow_run)
-    context = Mock()
-    context.__aenter__ = AsyncMock(return_value=client)
-    context.__aexit__ = AsyncMock(return_value=None)
-    mocker.patch.object(deployments, "get_client", return_value=context)
-    return client
-
-
 def test_staging_request_item_id():
     """The item ID is the last part of the STAC item URL."""
     assert deployments.StagingRequest(f"{CDSE}/sentinel-1-slc/items/slc_1/", "s1-l1-iw-slc").item_id == "slc_1"
 
 
-async def test_schedule_staging(mocker):
-    """One staging run is scheduled per missing product, spaced by the interval of each product."""
+async def test_stage_sequentially(mocker):
+    """The missing products are staged one after the other, and each item is yielded as soon as it is staged."""
     flow_runs = [Mock(spec=FlowRun, id=uuid4()) for _ in range(2)]
-    arun_deployment = mocker.patch.object(deployments, "arun_deployment", new=AsyncMock(side_effect=flow_runs))
-    catalog_client = _catalog_client({"etad_1": [True]})
-    start = datetime(2026, 12, 8, 10, tzinfo=timezone.utc)
+    run_ids = [flow_run.id for flow_run in flow_runs]
+    events = []
 
-    scheduled = await deployments.schedule_staging(
+    async def start_run(**kwargs):
+        events.append(f"start {kwargs['flow_run_name']}")
+        return flow_runs.pop(0)
+
+    async def wait_run(_flow_run_id, description, **_kwargs):
+        events.append(f"end {description}")
+
+    arun_deployment = mocker.patch.object(deployments, "arun_deployment", new=AsyncMock(side_effect=start_run))
+    wait_flow_run = mocker.patch.object(deployments, "wait_flow_run", new=AsyncMock(side_effect=wait_run))
+    # etad_1 is already staged, the others are in the catalog after their staging
+    catalog_client = _catalog_client({"etad_1": [True], "etad_2": [False, True], "slc_1": [False, True]})
+
+    staged = []
+    async for item in deployments.stage_sequentially(
         catalog_client,
         [
-            # Already staged: skipped
             deployments.StagingRequest(f"{CDSE}/sentinel-1-etad/items/etad_1", "s1-l1-iw-etad", ["product"]),
-            deployments.StagingRequest(
-                f"{CDSE}/sentinel-1-etad/items/etad_2",
-                "s1-l1-iw-etad",
-                ["product"],
-                interval=timedelta(minutes=1),
-            ),
-            deployments.StagingRequest(
-                f"{CDSE}/sentinel-1-slc/items/slc_1",
-                "s1-l1-iw-slc",
-                interval=timedelta(minutes=20),
-            ),
+            deployments.StagingRequest(f"{CDSE}/sentinel-1-etad/items/etad_2", "s1-l1-iw-etad", ["product"]),
+            deployments.StagingRequest(f"{CDSE}/sentinel-1-slc/items/slc_1", "s1-l1-iw-slc"),
         ],
         ENV,
-        start=start,
-    )
+        wait_interval=timedelta(0),
+    ):
+        events.append(f"yield {item.id}")
+        staged.append(item.id)
 
-    assert scheduled == {"etad_2": flow_runs[0], "slc_1": flow_runs[1]}
-    catalog_client.has_item.assert_any_call("s1-l1-iw-etad", "etad_1", owner_id="copernicus")
-    assert arun_deployment.await_count == 2
+    assert staged == ["etad_1", "etad_2", "slc_1"]
+    # Each staging starts after the end of the previous one, and each item is yielded before the next staging
+    assert events == [
+        "yield etad_1",
+        "start stage-etad_2",
+        "end Staging of etad_2",
+        "yield etad_2",
+        "start stage-slc_1",
+        "end Staging of slc_1",
+        "yield slc_1",
+    ]
+    catalog_client.get_items.assert_any_call("s1-l1-iw-etad", ["etad_1"], owner_id="copernicus")
     first, second = arun_deployment.await_args_list
     assert first.kwargs == {
         "name": deployments.STAGING_DEPLOYMENT,
@@ -127,65 +122,39 @@ async def test_schedule_staging(mocker):
             "asset_names": ["product"],
             "poll_interval": 10,
         },
-        "scheduled_time": start,
         "flow_run_name": "stage-etad_2",
         "timeout": 0,
     }
-    assert second.kwargs["scheduled_time"] == start + timedelta(minutes=1)
     assert second.kwargs["parameters"]["asset_names"] is None
-
-
-async def test_wait_staged_items(mocker):
-    """Each item is yielded as soon as it is staged, in the order of their staging."""
-    slc_1_run, slc_2_run = uuid4(), uuid4()
-    # slc_0 is already staged, slc_1 is staged at the 2nd check, slc_2 at the 3rd check
-    catalog_client = _catalog_client(
-        {"slc_0": [True], "slc_1": [False, False, True], "slc_2": [False, False, False, True]},
-    )
-    staging_runs = {"slc_1": Mock(spec=FlowRun, id=slc_1_run), "slc_2": str(slc_2_run)}
-    # The run IDs can also be given as strings
-    _mock_prefect_client(
-        mocker,
-        {slc_1_run: [Running(), Completed()], slc_2_run: [Running(), Running(), Completed()]},
-    )
-
-    staged = [
-        item.id
-        async for item in deployments.wait_staged_items(
-            catalog_client,
-            "s1-l1-iw-slc",
-            ["slc_0", "slc_1", "slc_2"],
-            staging_runs,
-            poll_interval=timedelta(0),
-        )
+    assert wait_flow_run.await_args_list == [
+        call(run_ids[0], "Staging of etad_2", poll_interval=timedelta(0)),
+        call(run_ids[1], "Staging of slc_1", poll_interval=timedelta(0)),
     ]
 
-    assert staged == ["slc_0", "slc_1", "slc_2"]
 
+async def test_stage_sequentially_errors(mocker):
+    """Raise an error if a staging run fails, or if the product is not in the catalog after its staging."""
+    arun_deployment = mocker.patch.object(
+        deployments,
+        "arun_deployment",
+        new=AsyncMock(return_value=Mock(spec=FlowRun, id=uuid4())),
+    )
+    request = deployments.StagingRequest(f"{CDSE}/sentinel-1-slc/items/slc_1", "s1-l1-iw-slc")
 
-async def test_wait_staged_items_errors(mocker):
-    """Raise an error if a product is not staged and has no staging run, or if its staging fails."""
-    catalog_client = _catalog_client({})
-
-    with pytest.raises(RuntimeError, match="'slc_1' is not staged in 's1-l1-iw-slc' and its staging is not scheduled"):
-        async for _ in deployments.wait_staged_items(catalog_client, "s1-l1-iw-slc", ["slc_1"], {}):
+    # The error of the staging run is raised, the next products are not staged
+    mocker.patch.object(
+        deployments,
+        "wait_flow_run",
+        new=AsyncMock(side_effect=RuntimeError("Staging of slc_1 ended in the 'Failed' state")),
+    )
+    with pytest.raises(RuntimeError, match="Staging of slc_1 ended in the 'Failed' state"):
+        async for _ in deployments.stage_sequentially(_catalog_client({}), [request, request], ENV):
             pass
+    assert arun_deployment.await_count == 1
 
-    failed_run = uuid4()
-    _mock_prefect_client(mocker, {failed_run: [Failed()]})
-    with pytest.raises(RuntimeError, match=f"ended in the 'Failed' state: https://prefect/runs/flow-run/{failed_run}"):
-        async for _ in deployments.wait_staged_items(catalog_client, "s1-l1-iw-slc", ["slc_1"], {"slc_1": failed_run}):
-            pass
-
-    completed_run = uuid4()
-    _mock_prefect_client(mocker, {completed_run: [Completed()]})
+    mocker.patch.object(deployments, "wait_flow_run", new=AsyncMock())
     with pytest.raises(RuntimeError, match="The staging of 'slc_1' is completed but the product is not in"):
-        async for _ in deployments.wait_staged_items(
-            catalog_client,
-            "s1-l1-iw-slc",
-            ["slc_1"],
-            {"slc_1": completed_run},
-        ):
+        async for _ in deployments.stage_sequentially(_catalog_client({}), [request], ENV):
             pass
 
 
