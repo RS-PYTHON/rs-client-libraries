@@ -142,7 +142,7 @@ class StorageOptions(BasePayloadModel):
     key: SecretStr
     secret: SecretStr
     client_kwargs: dict[str, SecretStr]
-    config_kwargs: dict[str, Any] | None = None
+    # Other options (e.g. retry_config) are extra fields, from the storage configuration
 
 
 class StoreParams(BasePayloadModel):

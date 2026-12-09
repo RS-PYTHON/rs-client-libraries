@@ -285,7 +285,9 @@ delivered with rs-client-libraries (see
     {
       "name": "s3", "kind": "obs",
       "storage_options": {"key": "${S3_ACCESSKEY}", "secret": "${S3_SECRETKEY}",
-                          "endpoint_url": "${S3_ENDPOINT}", "region_name": "${S3_REGION}"}
+                          "endpoint_url": "${S3_ENDPOINT}", "region_name": "${S3_REGION}",
+                          "retry_config": {"max_retries": 5, "retry_timeout": 60,
+                                           "backoff": {"init_backoff": 0.1, "max_backoff": 15, "base": 2}}}
     },
     {
       "name": "s3-dem", "kind": "obs",
@@ -303,7 +305,10 @@ delivered with rs-client-libraries (see
 - `product.specific` gives the storage of specific products, by their name in the task table.
 - `storage_configuration` defines each storage:
     - `obs`: an S3 object storage, whose credentials (`${...}`) are read from the environment variables of the
-      Prefect blocks of the user (see [Authentication](../flows/authentication.md#authentication-to-the-object-storage)),
+      Prefect blocks of the user (see [Authentication](../flows/authentication.md#authentication-to-the-object-storage)).
+      The other `storage_options` (e.g. `retry_config`, the retries of the requests to the object storage) depend on
+      the library used by the processors to access the object storage (e.g. obstore): they are passed as they are in
+      the `storage_options` of the payload,
     - `shared_disk`: a volume shared by the Dask workers, mounted under `absolute_path`; a unique folder is created for
       each run, and deleted after the run if `autoclean` is `true`. The payload files of the processors are also
       written on the first shared disk,

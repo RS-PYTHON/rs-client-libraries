@@ -380,16 +380,6 @@ def resolve_stac_input_path(catalog_client: CatalogClient, collection: str, stac
     return stac_item, stac_item_path
 
 
-def _set_s3_config_kwargs(store_params: StoreParams | None) -> None:
-    """Set common boto configuration options on S3 storage parameters."""
-    if store_params and store_params.storage_options:
-        store_params.storage_options.config_kwargs = {
-            "connect_timeout": 30,
-            "read_timeout": 120,
-            "retries": {"mode": "standard", "total_max_attempts": 5},
-        }
-
-
 def build_input_products(
     unit,
     dpr_process_in: DprProcessIn,
@@ -449,8 +439,6 @@ def build_input_products(
 
         kind = storage_configuration.get_storage_kind(store_name)
         store_params = deepcopy(storage_configuration.get_store_params(store_name))
-        if kind == "obs":
-            _set_s3_config_kwargs(store_params)
 
         if len(products) == 1:
             # Standard case where each input product has a different name (i.e. single STAC item)
@@ -641,7 +629,6 @@ def build_output_products(
         if kind == "obs":
             if store_params and store_params.storage_options:
                 store_params.storage_options.max_concurrency = 1
-            _set_s3_config_kwargs(store_params)
             bucket_name = find_s3_output_bucket(bucket_configuration, owner_id, output_collection, product_type)
             output_path = os.path.join("s3://", bucket_name, owner_id, output_collection, f"{uuid4()}{extension}")
         elif kind in ("shared_disk", "local_disk"):
@@ -803,8 +790,6 @@ def build_adfs(
     for entries in adf_payload_ids(adfs).values():
         for adfs_id, adfs_type, path in entries:
             store_params = deepcopy(storage_configuration.get_store_params(adfs_name))
-            if storage_configuration.get_storage_kind(adfs_name) == "obs":
-                _set_s3_config_kwargs(store_params)
             if adfs_type == "folder" and not path.rstrip("/").lower().endswith(".zarr"):
                 # A trailing "/" means the path is already the folder (see adf_product_root), else take its parent
                 path = path.rstrip("/") if path.endswith("/") else os.path.dirname(path)
