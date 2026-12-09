@@ -29,6 +29,7 @@ import rs_workflows.utils.dpr as dpr_module
 from rs_client.ogcapi.dpr_client import ClusterInfo, DprClient, DprProcessor
 from rs_client.rs_client import RsClient
 from rs_workflows.dpr_flow import run_processor
+from rs_workflows.payload_template import GeneralConfiguration
 from tests.conftest import MOCKED_RSPY_WEBSITE
 
 RS_SERVER_API_KEY = "RS_SERVER_API_KEY"
@@ -215,7 +216,7 @@ def _make_mock_product(mocker, *, prod_id, path, final_product, autoclean):
 def _setup_run_processor_mocks(mocker):
     """
     Patch all run_processor dependencies unrelated to paths_to_delete so that
-    the function can complete without real S3/DPR infrastructure.
+    the function can complete without real S3/DPR infrastructure, and return the mocked DPR client.
     """
     mocker.patch("rs_workflows.dpr_flow.get_logger", return_value=mocker.Mock())
     mocker.patch("rs_workflows.dpr_flow.record_performance_indicators")
@@ -233,6 +234,7 @@ def _setup_run_processor_mocks(mocker):
         "rs_workflows.dpr_flow.prefect_utils.s3_download_dir",
         new_callable=AsyncMock,
     )
+    return mock_dpr_client
 
 
 @pytest.mark.asyncio
@@ -396,6 +398,7 @@ async def test_paths_to_delete_empty_when_no_autoclean(mocker):
     payload = mocker.Mock()
     payload.io = mocker.Mock()
     payload.io.output_products = [prod]
+    payload.general_configuration = GeneralConfiguration(temporary__folder="/shared/tmp")
 
     await run_processor.fn(
         env=mocker.Mock(),
@@ -858,3 +861,31 @@ async def test_generate_payload_path_shared_disk_missing_storage_configuration_k
 
 # end of generate_payload_path tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_paths_to_delete_contains_run_temporary_folder(mocker):
+    """The temporary folder of the run, that CPM doesn't delete, is deleted after the run, even if it failed."""
+    dpr_client = _setup_run_processor_mocks(mocker)
+    mock_clean = mocker.patch("rs_workflows.dpr_flow.clean_paths")
+    dpr_client.wait_for_job.side_effect = RuntimeError("processor failed")
+
+    payload = mocker.Mock()
+    payload.io.output_products = []
+    payload.general_configuration = GeneralConfiguration(
+        temporary__folder="/shared/tmp/job-id/temporary",
+        autoclean_temporary_folder=True,
+    )
+
+    with pytest.raises(RuntimeError, match="processor failed"):
+        await run_processor.fn(
+            env=mocker.Mock(),
+            processor="s1_ard",
+            payload=payload,
+            cluster_info=CLUSTER_INFO,
+            s3_payload_run="s3://bucket/payload.yaml",
+            input_products=[],
+        )
+
+    mock_clean.assert_called_once()
+    assert mock_clean.call_args[0][0] == ["/shared/tmp/job-id/temporary"]

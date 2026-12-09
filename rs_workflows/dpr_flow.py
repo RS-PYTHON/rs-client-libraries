@@ -15,6 +15,7 @@
 """DPR flow implementation"""
 
 import datetime
+import os
 import re
 import shutil
 import tempfile
@@ -377,13 +378,17 @@ def create_stac_item(
 
 
 def clean_paths(paths: list[str], logger) -> None:
-    """Delete directories or files listed in paths, logging outcomes.
+    """Delete directories listed in paths, logging outcomes.
+
+    The paths are in the folder of the run on the shared disk (<absolute path>/<job identifier>/<name>): this folder is
+    deleted too when it is empty, i.e. when all the files of the run are deleted.
 
     Args:
         paths: List of filesystem paths to remove.
         logger: Prefect logger for informational messages.
     """
     logger.info(f"Cleaning up temporary paths: {paths}")
+    run_folders = []
     for path in paths:
         try:
             if not osp.exists(path):
@@ -392,10 +397,19 @@ def clean_paths(paths: list[str], logger) -> None:
             if osp.isdir(path):
                 shutil.rmtree(path)
                 logger.info(f"Autoclean: removed directory {path}")
+                if (run_folder := osp.dirname(osp.normpath(path))) not in run_folders:
+                    run_folders.append(run_folder)
             else:
                 logger.warning(f"Autoclean: expected directory but found file {path}, skipping.")
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(f"Autoclean failed for the shared path {path}: {e}")
+    for run_folder in run_folders:
+        try:
+            os.rmdir(run_folder)
+            logger.info(f"Autoclean: removed empty directory {run_folder}")
+        except OSError:
+            # Not empty, e.g. intermediate products of the run without autoclean
+            pass
 
 
 @task(name="Update eopf assets")
@@ -690,6 +704,15 @@ async def run_processor(
 
         # Update the original output_products list with the kept products
         payload.io.output_products[:] = kept_products
+
+        # Temporary folder of the run, that CPM doesn't delete (see run_temporary_folder in payload_generator)
+        general_configuration = payload.general_configuration
+        if (
+            general_configuration
+            and general_configuration.autoclean_temporary_folder
+            and general_configuration.temporary__folder
+        ):
+            paths_to_delete.append(general_configuration.temporary__folder)
 
         record_performance_indicators(  # type: ignore
             start_date=datetime.datetime.now(),

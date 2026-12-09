@@ -331,7 +331,7 @@ async def test_call_dpr_flow_explicit_temporary_arguments_override_defaults(mock
 
 
 async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, flow_env, _mock_os_env):
-    """Values loaded from a Prefect variable appear unchanged in the generated payload."""
+    """Values loaded from a Prefect variable appear in the generated payload."""
     raw_settings = PROCESSOR_SETTINGS | {
         "temporary__folder": "/mnt/client",
         "temporary__folder_local": "/mnt/worker",
@@ -343,7 +343,10 @@ async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, 
     await dpr.call_dpr_flow(ENV_ARGS, settings, INPUT_PRODUCTS, EXTERNAL_VARIABLES, WorkflowType.SYSTEMATIC)
     dpr_input = processing.call_args.args[0]
 
-    mocker.patch("rs_workflows.payload_generator.StorageConfig", return_value=MagicMock(default_adfs_storage="s3"))
+    mocker.patch(
+        "rs_workflows.payload_generator.StorageConfig",
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier="job-id"),
+    )
     mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
     mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
     mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
@@ -351,6 +354,7 @@ async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, 
     payload = generate_payload.fn(flow_env=flow_env, unit_list=[sample_unit], adfs=[], dpr_process_in=dpr_input)
 
     general = payload.dump()["general_configuration"]
-    assert general["temporary__folder"] == "/mnt/client"
+    # In a folder of the run, deleted by the flow after the run
+    assert general["temporary__folder"] == "/mnt/client/job-id/temporary"
     assert general["temporary__folder_local"] == "/mnt/worker"
     assert general["triggering__temporary_shared"] is True
