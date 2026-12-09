@@ -15,6 +15,7 @@
 """Test the storage_configuration module"""
 
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from prefect.variables import Variable
@@ -149,6 +150,20 @@ def test_get_disk_storage_shared_disk(secrets):
     assert disk_storage is not None
     assert disk_storage["path"] == f"/mnt/shared/{sc.job_identifier}"
     assert disk_storage["autoclean"] is False
+
+
+JOB_ID = UUID("00000000-0000-4000-8000-000000000001")
+
+
+def test_given_job_identifier(secrets):
+    """The job identifier of the run is used in the shared-disk paths, else a new one is generated per instance."""
+    sc = StorageConfig(secrets, job_identifier=JOB_ID)
+    assert sc.job_identifier == JOB_ID
+    disk_storage = sc.get_disk_storage("shared_disk")
+    assert disk_storage is not None
+    assert disk_storage["path"] == "/mnt/shared/00000000-0000-4000-8000-000000000001"
+    first_run, second_run = StorageConfig(secrets), StorageConfig(secrets)
+    assert first_run.job_identifier != second_run.job_identifier
 
 
 def test_get_store_params_missing(secrets):

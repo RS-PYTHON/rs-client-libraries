@@ -16,6 +16,7 @@
 
 import json
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -206,6 +207,11 @@ async def test_call_dpr_flow(mocker, workflow):
     """The processor is run with the settings of the processing, then the products events are emitted with the
     workflow of the processing."""
     dpr_processing, emit_events = _patch_dpr_flow(mocker)
+    generate_payload_path = mocker.patch.object(
+        dpr,
+        "generate_payload_path",
+        new=AsyncMock(return_value="/shared/owner/date"),
+    )
     settings = processor_settings()
 
     result = await dpr.call_dpr_flow(ENV_ARGS, settings, INPUT_PRODUCTS, EXTERNAL_VARIABLES, workflow)
@@ -217,6 +223,8 @@ async def test_call_dpr_flow(mocker, workflow):
     assert dpr_input.processor_version == "1.0"
     assert dpr_input.dask_cluster_label == "dask-processing"
     assert dpr_input.s3_payload_file == "/shared/owner/date/payload_s3_l1olci.yaml"
+    # The payload path and the run (temporary folder, shared-disk products) share the job identifier
+    generate_payload_path.assert_awaited_once_with(ENV_ARGS.owner_id, dpr_input.job_identifier)
     assert dpr_input.pipeline == "ol1_eo"
     assert dpr_input.unit is None
     assert dpr_input.priority == Priority.HIGH
@@ -345,7 +353,7 @@ async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, 
 
     mocker.patch(
         "rs_workflows.payload_generator.StorageConfig",
-        return_value=MagicMock(default_adfs_storage="s3", job_identifier="job-id"),
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=UUID("00000000-0000-4000-8000-000000000001")),
     )
     mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
     mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
@@ -355,6 +363,6 @@ async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, 
 
     general = payload.dump()["general_configuration"]
     # In a folder of the run, deleted by the flow after the run
-    assert general["temporary__folder"] == "/mnt/client/job-id/temporary"
+    assert general["temporary__folder"] == "/mnt/client/00000000-0000-4000-8000-000000000001/temporary"
     assert general["temporary__folder_local"] == "/mnt/worker"
     assert general["triggering__temporary_shared"] is True

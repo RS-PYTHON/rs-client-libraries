@@ -18,6 +18,7 @@ import json
 import os
 from datetime import datetime
 from typing import cast
+from uuid import uuid4
 
 from prefect import flow, task
 from prefect.artifacts import acreate_markdown_artifact
@@ -158,13 +159,15 @@ async def benchmark_processor_task(
 
         # Build parameters to run a generic DPR process
         logger.info("Creating input configuration to run DPR processing...")
-        s3_payload: str = await generate_payload_path(env.owner_id)
+        job_identifier = uuid4()
+        s3_payload: str = await generate_payload_path(env.owner_id, job_identifier)
         benchmark_dpr_process_in: DprProcessIn = DprProcessIn(
             env=env,
             processor_name=DprProcessor(processor_name),
             processor_version=processor_version,
             dask_cluster_label=selected_scenario["dask_cluster_label"],
             s3_payload_file=f"{s3_payload}/payload_{processor_name}.yaml",
+            job_identifier=job_identifier,
             pipeline=selected_scenario["pipeline"],
             priority=selected_scenario["priority"],
             workflow_type=all_scenarii["workflow_type"],

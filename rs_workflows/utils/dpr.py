@@ -19,6 +19,7 @@ import time
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import anyio
 from jsonschema import ValidationError, validate
@@ -152,57 +153,61 @@ async def load_processor_settings(processing_id: ProcessingId, flow_env: FlowEnv
     return settings
 
 
-async def generate_payload_path(owner_id: str) -> str:
+async def _shared_disk_path() -> str:
+    """
+    Return the absolute path of the first shared disk of the storage configuration that has a name and an absolute
+    path.
+
+    Raises:
+        RuntimeError: If the Prefect variable cannot be retrieved or does not contain such a shared disk.
+    """
+    try:
+        prefect_variable_result = await Variable.aget(PREFECT_VAR_NAME)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Unable to load Prefect variable {PREFECT_VAR_NAME!r}",
+        ) from exc
+    if not isinstance(prefect_variable_result, dict):
+        raise RuntimeError(f"Prefect variable {PREFECT_VAR_NAME!r} must contain an object")
+    for entry in prefect_variable_result.get("storage_configuration") or []:
+        if not isinstance(entry, dict) or entry.get("kind") != "shared_disk" or not entry.get("name"):
+            continue
+        if shared_disk_path := entry.get("absolute_path"):
+            return shared_disk_path
+    raise RuntimeError(
+        f"Unable to find a shared disk path in Prefect variable {PREFECT_VAR_NAME!r}",
+    )
+
+
+async def generate_payload_path(owner_id: str, job_identifier: UUID) -> str:
     """
     Generates the shared disk path used to store a processing payload for a processor
 
     This function retrieves the storage configuration from a Prefect variable
     and searches for the first shared-disk configuration that has a valid
     name and absolute path. The resulting shared-disk path is combined with the
-    owner identifier and the current timestamp to create a unique payload path.
+    owner identifier, the current timestamp and the job identifier to create a unique payload path: concurrent
+    runs started in the same second must not share their payload.
     TODO: How to retrieve the shared disk related to an organization, and not
     the first one found in the Prefect variable?
 
     Args:
         owner_id (str): Identifier of the owner for whom the payload path is
             generated.
+        job_identifier (UUID): Unique identifier of the processing run.
 
     Returns:
         str: The generated payload path containing the configured shared-disk
-            base path, owner identifier, and current timestamp in the
-            `YYYY-MM-DD--HH-MM-SS` format.
+            base path, owner identifier, current timestamp in the
+            `YYYY-MM-DD--HH-MM-SS` format and job identifier.
 
     Raises:
         RuntimeError: If the Prefect variable cannot be retrieved or does not
             contain a suitable shared-disk configuration with an absolute path.
     """
     if KUBERENETES_COMMON_NAMESPACE_FOR_DASK_AND_PREFECT:
-        try:
-            prefect_variable_result = await Variable.aget(PREFECT_VAR_NAME)
-        except Exception as exc:
-            raise RuntimeError(
-                f"Unable to load Prefect variable {PREFECT_VAR_NAME!r}",
-            ) from exc
-        if not isinstance(prefect_variable_result, dict):
-            raise RuntimeError(f"Prefect variable {PREFECT_VAR_NAME!r} must contain an object")
-        storage_configuration = prefect_variable_result.get("storage_configuration")
-        shared_disk_path = None
-        for entry in storage_configuration or []:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("kind") != "shared_disk":
-                continue
-            if not entry.get("name") or not entry.get("absolute_path"):
-                continue
-            shared_disk_path = entry.get("absolute_path")
-            break
-        if shared_disk_path is None:
-            raise RuntimeError(
-                f"Unable to find a shared disk path in Prefect variable {PREFECT_VAR_NAME!r}",
-            )
-        base = Path(shared_disk_path)
-        ts = time.strftime("%Y-%m-%d--%H-%M-%S")
-        payload_path = str(base / owner_id / ts)
+        base = Path(await _shared_disk_path())
+        payload_path = str(base / owner_id / f"{time.strftime('%Y-%m-%d--%H-%M-%S')}--{job_identifier}")
     else:
         # Generate a hard coded path to store the payload.
         # This is a workaroud, waiting for the shared disk solution.
@@ -213,7 +218,7 @@ async def generate_payload_path(owner_id: str) -> str:
         # be shared by 2 namespaces)
         # TODO: Once the namespace issue is resolved, we can remove this hard coded path and use the
         # shared disk path instead implemented above.
-        payload_path = f"s3://prip-rs-playground/{owner_id}/{time.strftime('%Y-%m-%d--%H-%M-%S')}"
+        payload_path = f"s3://prip-rs-playground/{owner_id}/{time.strftime('%Y-%m-%d--%H-%M-%S')}--{job_identifier}"
     return payload_path
 
 
@@ -250,7 +255,8 @@ async def call_dpr_flow(
         The STAC items of the generated products.
     """
     logger = get_logger()
-    s3_payload: str = await generate_payload_path(env.owner_id)
+    job_identifier = uuid4()
+    s3_payload: str = await generate_payload_path(env.owner_id, job_identifier)
     pipeline = pipeline or settings.pipeline
 
     a_process: DprProcessIn = DprProcessIn(
@@ -259,6 +265,7 @@ async def call_dpr_flow(
         processor_version=settings.processor.version,
         dask_cluster_label=settings.dask_cluster_name,
         s3_payload_file=f"{s3_payload}/payload_{settings.processor.name}.yaml",
+        job_identifier=job_identifier,
         pipeline=(
             DprPipeline(pipeline) if pipeline in DprPipeline._value2member_map_ else pipeline  # pylint: disable=W0212
         ),

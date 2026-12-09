@@ -389,7 +389,7 @@ def test_generate_payload_shared_temporary_paths(
     temporary files in a folder of the run, deleted by the flow after the run."""
     mocker.patch(
         "rs_workflows.payload_generator.StorageConfig",
-        return_value=MagicMock(default_adfs_storage="s3", job_identifier="job-id"),
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=UUID("00000000-0000-4000-8000-000000000001")),
     )
     mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
     mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
@@ -408,7 +408,7 @@ def test_generate_payload_shared_temporary_paths(
     )
     config = payload.dump()["general_configuration"]
     assert config["triggering__temporary_shared"] is True
-    assert config["temporary__folder"] == "/mnt/client/job-id/temporary"
+    assert config["temporary__folder"] == "/mnt/client/00000000-0000-4000-8000-000000000001/temporary"
     assert "autoclean_temporary_folder" not in config
     assert payload.general_configuration.autoclean_temporary_folder is True
     if worker_path is None:
@@ -422,14 +422,14 @@ def test_generate_payload_shared_temporary_paths(
     [
         (None, None),
         ("", ""),
-        ("/mnt/share/ads-01", "/mnt/share/ads-01/job-id/temporary"),
-        ("file:///mnt/share/ads-01", "file:///mnt/share/ads-01/job-id/temporary"),
+        ("/mnt/share/ads-01", "/mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary"),
+        ("file:///mnt/share/ads-01", "file:///mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary"),
         ("s3://bucket/tmp", "s3://bucket/tmp"),
     ],
 )
 def test_run_temporary_folder(temporary_folder, expected):
     """Only a temporary folder on a disk gets a folder of the run, the flow can't delete the S3 folders."""
-    assert run_temporary_folder(temporary_folder, "job-id") == expected
+    assert run_temporary_folder(temporary_folder, UUID("00000000-0000-4000-8000-000000000001")) == expected
 
 
 @pytest.mark.parametrize("olci_processor", [DprProcessor.S3L1OLCI, DprProcessor.S3L2OLCI])
