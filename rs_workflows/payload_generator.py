@@ -68,6 +68,9 @@ EDH_API_KEY_ENV_VAR = "EDH_API_KEY"
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 
+# Folder of a run where the processor writes its temporary files, in the temporary folder of the processing settings
+RUN_TEMPORARY_FOLDER = "temporary"
+
 # Engines of the output products that the options `write_engine` and `use_obstore` of the flow environment apply to
 ZARR_WRITE_ENGINES = {WriteEngine.CPM_ZARR.value, WriteEngine.FAST_ZARR.value}
 
@@ -901,6 +904,21 @@ def _legacy_s3_chunk_parameters(unit_list: list[dict]) -> dict:
     return defaults
 
 
+def run_temporary_folder(temporary_folder: str | None, job_identifier: str) -> str | None:
+    """
+    Return the temporary folder of the processor for a run: a folder of the run in the given temporary folder, if it
+    is on a disk, that the flow deletes after the run, else the given temporary folder.
+
+    CPM creates its temporary folder (eoptmp-<uuid>) in the temporary folder of the payload, where the processors
+    write their intermediate data, e.g. the working directory of S1 ARD (tens of GiB per run). CPM is supposed to
+    delete it at the end of the run, but it never does since CPM 3.0.0 (the triggering__clean_temporary parameter
+    disables the cleaning instead of enabling it): the flow deletes it instead.
+    """
+    if not temporary_folder or urlparse(temporary_folder).scheme.lower() not in ("", "file"):
+        return temporary_folder
+    return os.path.join(temporary_folder, job_identifier, RUN_TEMPORARY_FOLDER)
+
+
 def _resolve_temporary_path(step: WorkflowStep, storage_configuration: StorageConfig) -> None:
     """Route an explicit temporary_path to the shared disk directory for this run."""
     if step.parameters is None or "temporary_path" not in step.parameters:
@@ -1043,6 +1061,7 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     temp_folder_s3_secret = (
         "s3" if dpr_process_in.temporary_folder and dpr_process_in.temporary_folder.startswith("s3://") else None
     )
+    temporary_folder = run_temporary_folder(dpr_process_in.temporary_folder, storage_configuration.job_identifier)
     processor_name = (
         dpr_process_in.processor_name.value
         if hasattr(dpr_process_in.processor_name, "value")
@@ -1066,9 +1085,10 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
             triggering__use_datatree=True if is_olci_processor else None,
             triggering__use_default_filename=True if is_olci_processor else None,
             dask_utils__timeout=dpr_process_in.dask_task_timeout,
-            temporary__folder=dpr_process_in.temporary_folder,
+            temporary__folder=temporary_folder,
             temporary__folder_s3_secret=temp_folder_s3_secret,
             temporary__folder_local=dpr_process_in.temporary_folder_local,
+            autoclean_temporary_folder=temporary_folder != dpr_process_in.temporary_folder,
         ),
         external_modules=(
             [ExternalModule.model_validate(module) for module in external_modules]

@@ -55,6 +55,7 @@ from rs_workflows.payload_generator import (  # load_store_params_from_config,
     get_first_asset_dir,
     get_io,
     resolve_stac_input_path,
+    run_temporary_folder,
     wildcard_match,
 )
 from rs_workflows.payload_template import (
@@ -384,8 +385,12 @@ def test_generate_payload_shared_temporary_paths(
     processor_name,
     worker_path,
 ):
-    """The payload keeps client and worker paths distinct and omits the optional worker path."""
-    mocker.patch("rs_workflows.payload_generator.StorageConfig", return_value=MagicMock(default_adfs_storage="s3"))
+    """The payload keeps client and worker paths distinct and omits the optional worker path. The processor writes its
+    temporary files in a folder of the run, deleted by the flow after the run."""
+    mocker.patch(
+        "rs_workflows.payload_generator.StorageConfig",
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier="job-id"),
+    )
     mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
     mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
     mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
@@ -403,11 +408,28 @@ def test_generate_payload_shared_temporary_paths(
     )
     config = payload.dump()["general_configuration"]
     assert config["triggering__temporary_shared"] is True
-    assert config["temporary__folder"] == "/mnt/client"
+    assert config["temporary__folder"] == "/mnt/client/job-id/temporary"
+    assert "autoclean_temporary_folder" not in config
+    assert payload.general_configuration.autoclean_temporary_folder is True
     if worker_path is None:
         assert "temporary__folder_local" not in config
     else:
         assert config["temporary__folder_local"] == worker_path
+
+
+@pytest.mark.parametrize(
+    "temporary_folder, expected",
+    [
+        (None, None),
+        ("", ""),
+        ("/mnt/share/ads-01", "/mnt/share/ads-01/job-id/temporary"),
+        ("file:///mnt/share/ads-01", "file:///mnt/share/ads-01/job-id/temporary"),
+        ("s3://bucket/tmp", "s3://bucket/tmp"),
+    ],
+)
+def test_run_temporary_folder(temporary_folder, expected):
+    """Only a temporary folder on a disk gets a folder of the run, the flow can't delete the S3 folders."""
+    assert run_temporary_folder(temporary_folder, "job-id") == expected
 
 
 @pytest.mark.parametrize("olci_processor", [DprProcessor.S3L1OLCI, DprProcessor.S3L2OLCI])

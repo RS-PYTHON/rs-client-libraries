@@ -896,6 +896,25 @@ def test_clean_paths_removes_existing_directories(mocker, tmp_path):
     assert mock_logger.info.call_count >= 2
 
 
+def test_clean_paths_removes_the_empty_run_folder(mocker, tmp_path):
+    """The folder of the run is deleted when all its paths are deleted, kept if it contains other files."""
+    run_folder = tmp_path / "job-id"
+    (run_folder / "temporary" / "eoptmp-1234").mkdir(parents=True)
+    (run_folder / "slcs").mkdir()
+    other_run_folder = tmp_path / "other-job-id"
+    (other_run_folder / "temporary").mkdir(parents=True)
+    (other_run_folder / "DEM").mkdir()
+
+    clean_paths(
+        [str(run_folder / "temporary"), str(run_folder / "slcs"), str(other_run_folder / "temporary")],
+        mocker.Mock(),
+    )
+
+    assert not run_folder.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["other-job-id"]
+    assert [path.name for path in other_run_folder.iterdir()] == ["DEM"]
+
+
 def test_clean_paths_warns_and_skips_nonexistent_path(mocker, tmp_path):
     """
     Verify that clean_paths emits a warning and skips paths that do not exist,

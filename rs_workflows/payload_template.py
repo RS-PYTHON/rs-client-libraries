@@ -195,6 +195,9 @@ class GeneralConfiguration(BasePayloadModel):
     temporary__folder_s3_secret: str | None = None
     temporary__folder_local: str | None = None
     temporary__folder_create_folder: bool | None = None
+    # Excluded from serialization: unknown to the processor. True if temporary__folder is a folder of this run, that
+    # the flow deletes after the run (see run_temporary_folder in payload_generator)
+    autoclean_temporary_folder: bool = Field(default=False, exclude=True)
     triggering__dask_monitor__enabled: bool | None = None
     triggering__dask_monitor__cancel: bool | None = None
     triggering__dask_monitor__cancel_state: str | None = None
