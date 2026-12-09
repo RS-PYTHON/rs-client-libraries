@@ -22,11 +22,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
 from typing import Literal
+from uuid import uuid4
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanContext
 from opentelemetry.util._decorator import _agnosticcontextmanager
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import UUID4, BaseModel, Field, field_validator, model_validator
 from pystac import Item
 
 from rs_client.ogcapi.dpr_client import DprPipeline, DprProcessor
@@ -546,6 +547,15 @@ class DprProcessIn(BaseModel):
     s3_payload_file: str = Field(
         title="S3 Payload File",
         description="S3 or local path where the processor payload will be written for execution.",
+    )
+
+    job_identifier: UUID4 = Field(
+        default_factory=uuid4,
+        title="Job Identifier",
+        description=(
+            "Unique identifier of the processing run, used in the paths of its payload, temporary folder and "
+            "shared-disk products so that concurrent runs never share them."
+        ),
     )
 
     pipeline: str | DprPipeline | None = Field(

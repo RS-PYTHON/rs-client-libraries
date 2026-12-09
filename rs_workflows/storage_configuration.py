@@ -34,7 +34,7 @@ added (an UUID generated once per StorageConfig instance).
 import json
 import os
 from os import path as osp
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jsonschema
 from prefect.variables import Variable
@@ -51,24 +51,15 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
     A class to load and query the storage configuration info.
     """
 
-    def __init__(self, secrets: dict, logger=None, data: dict | None = None):
+    def __init__(self, secrets: dict, logger=None, data: dict | None = None, job_identifier: UUID | None = None):
         """
         Args:
             secrets: values of the ${VAR} placeholders used by the obs storage options
             logger: optional logger
             data: storage configuration content. If not provided, it is read from the prefect variable.
+            job_identifier: unique identifier of the processing run. A new UUID if not provided.
         """
-        if data is not None:
-            self.data = data
-        else:
-            # Read data from the prefect variable
-            var_name = "processing-storage-configuration"
-            variable_data = Variable.get(var_name)
-            if variable_data is None:
-                raise RuntimeError(f"Prefect variable {var_name!r} is missing")
-            if not isinstance(variable_data, dict):
-                raise ValueError(f"Prefect variable {var_name!r} must contain an object")
-            self.data = variable_data
+        self.data = data if data is not None else self._read_prefect_variable()
 
         # Validate contents against json schema
         with open(STORAGE_CONFIG_SCHEMA, encoding="utf-8") as opened:
@@ -76,7 +67,7 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
         jsonschema.validate(instance=self.data, schema=schema)
 
         # a single UUID shared across all shared-disk products in one processing run
-        self._job_identifier = str(uuid4())
+        self._job_identifier = job_identifier or uuid4()
 
         # build quick-lookups for faster access
         self._specific_storage = {item["product_name"]: item["storage"] for item in self.data["product"]["specific"]}
@@ -88,7 +79,7 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
         self._default_pipeline_storage = {
             item["section"]: item["storage"] for item in self.data["product"]["default"]["pipeline"]
         }
-        self._store_params = []
+        self._store_params: list[StoreParams] = []
         self._disk_storages: dict[str, dict] = {}
         # map storage name kind
         self._storage_kinds: dict[str, str] = {}
@@ -107,55 +98,70 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
             self._storage_kinds[name] = kind
 
             if kind == "obs":
-                if "storage_options" not in conf:
-                    if logger:
-                        logger.warning(
-                            f"Storage configuration entry for OBS storage '{name}' is missing "
-                            "required 'storage_options' field. This entry will be ignored.",
-                        )
-                    continue
-                try:
-                    storage_options = StorageOptions(
-                        name=name,
-                        key=secrets[conf["storage_options"]["key"].strip("${}")],
-                        secret=secrets[conf["storage_options"]["secret"].strip("${}")],
-                        client_kwargs={
-                            "endpoint_url": secrets[conf["storage_options"]["endpoint_url"].strip("${}")],
-                            "region_name": secrets[conf["storage_options"]["region_name"].strip("${}")],
-                        },
-                    )
-                    self._store_params.append(StoreParams(storage_options=storage_options))
-                except KeyError as ke:
-                    if logger:
-                        logger.warning(
-                            f"Secret value for key {ke} not found in the prefect "
-                            f"block secrets. This section from template will not be usable.",
-                        )
-                    continue
-
+                self._add_obs_storage(name, conf, secrets, logger)
             elif kind in ("shared_disk", "local_disk"):
-                # Build the full path as <absolute_path>/<JOB_IDENTIFIER>
-                absolute_path = conf.get("absolute_path")
-                if absolute_path is None or absolute_path.strip() == "":
-                    if logger:
-                        logger.warning(
-                            f"Storage configuration entry for {kind} storage '{name}' is missing "
-                            "required 'absolute_path' field or it is empty. This entry will be ignored.",
-                        )
-                    continue
-                full_path = os.path.join(absolute_path, self._job_identifier)
-                # For local_disk, autoclean is always True;
-                # for shared_disk, read it from the config (defaults to False)
-                autoclean = True if kind == "local_disk" else conf.get("autoclean", False)
-                self._disk_storages[name] = {
-                    "path": full_path,
-                    "autoclean": autoclean,
-                }
+                self._add_disk_storage(name, kind, conf, logger)
 
         self.default_adfs_storage = self.data["product"]["default"]["adfs"]["storage"]
 
+    @staticmethod
+    def _read_prefect_variable() -> dict:
+        """Read the storage configuration from the prefect variable."""
+        var_name = "processing-storage-configuration"
+        variable_data = Variable.get(var_name)
+        if variable_data is None:
+            raise RuntimeError(f"Prefect variable {var_name!r} is missing")
+        if not isinstance(variable_data, dict):
+            raise ValueError(f"Prefect variable {var_name!r} must contain an object")
+        return variable_data
+
+    def _add_obs_storage(self, name: str, conf: dict, secrets: dict, logger) -> None:
+        """Add the store parameters of an OBS storage, if its storage options and their secrets are given."""
+        if "storage_options" not in conf:
+            if logger:
+                logger.warning(
+                    f"Storage configuration entry for OBS storage '{name}' is missing "
+                    "required 'storage_options' field. This entry will be ignored.",
+                )
+            return
+        try:
+            storage_options = StorageOptions(
+                name=name,
+                key=secrets[conf["storage_options"]["key"].strip("${}")],
+                secret=secrets[conf["storage_options"]["secret"].strip("${}")],
+                client_kwargs={
+                    "endpoint_url": secrets[conf["storage_options"]["endpoint_url"].strip("${}")],
+                    "region_name": secrets[conf["storage_options"]["region_name"].strip("${}")],
+                },
+            )
+            self._store_params.append(StoreParams(storage_options=storage_options))
+        except KeyError as ke:
+            if logger:
+                logger.warning(
+                    f"Secret value for key {ke} not found in the prefect "
+                    f"block secrets. This section from template will not be usable.",
+                )
+
+    def _add_disk_storage(self, name: str, kind: str, conf: dict, logger) -> None:
+        """Add a disk storage in <absolute_path>/<JOB_IDENTIFIER>, if its absolute path is given."""
+        absolute_path = conf.get("absolute_path")
+        if absolute_path is None or absolute_path.strip() == "":
+            if logger:
+                logger.warning(
+                    f"Storage configuration entry for {kind} storage '{name}' is missing "
+                    "required 'absolute_path' field or it is empty. This entry will be ignored.",
+                )
+            return
+        # For local_disk, autoclean is always True;
+        # for shared_disk, read it from the config (defaults to False)
+        autoclean = True if kind == "local_disk" else conf.get("autoclean", False)
+        self._disk_storages[name] = {
+            "path": os.path.join(absolute_path, str(self._job_identifier)),
+            "autoclean": autoclean,
+        }
+
     @property
-    def job_identifier(self) -> str:
+    def job_identifier(self) -> UUID:
         """Return the UUID used as JOB_IDENTIFIER for this flow run."""
         return self._job_identifier
 

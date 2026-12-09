@@ -100,10 +100,9 @@ async def test_benchmark_processor_task(mocker):
     )
     # Only the generated product collections are emptied, never the auxiliary ones
     catalog_client_mock.empty_collection.assert_called_once_with("benchmark-output", owner_id="test-owner", log=True)
-    generate_payload_path_mock.assert_awaited_once_with("test-owner")
-
     dpr_processing_mock.assert_awaited_once()
     dpr_process_in = dpr_processing_mock.await_args.args[0]
+    generate_payload_path_mock.assert_awaited_once_with("test-owner", dpr_process_in.job_identifier)
 
     # Check input for DPR processing task is correct
     assert dpr_processing_mock.await_args.kwargs == {"return_state": True}

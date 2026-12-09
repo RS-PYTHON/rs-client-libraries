@@ -19,6 +19,7 @@ import re
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 import responses
@@ -745,6 +746,9 @@ def test_stream_logs_stops_when_job_status_check_fails(mocker, dpr_client: DprCl
 # ---------------------------------------------------------------------------
 
 
+JOB_ID = UUID("00000000-0000-4000-8000-000000000001")
+
+
 async def test_generate_payload_path_hardcoded(monkeypatch):
     """Test generate_payload_path returns the hardcoded S3 path when k8s namespace flag is False."""
 
@@ -752,12 +756,12 @@ async def test_generate_payload_path_hardcoded(monkeypatch):
     monkeypatch.setattr(dpr_module, "KUBERENETES_COMMON_NAMESPACE_FOR_DASK_AND_PREFECT", False)
 
     owner_id = "test_user"
-    path = await dpr_module.generate_payload_path(owner_id)
+    path = await dpr_module.generate_payload_path(owner_id, JOB_ID)
 
-    # Check format: s3://prip-rs-playground/{owner_id}/YYYY-MM-DD--HH-MM-SS
+    # Check format: s3://prip-rs-playground/{owner_id}/YYYY-MM-DD--HH-MM-SS--{job_identifier}
     assert path.startswith("s3://prip-rs-playground/test_user/")
-    # Verify timestamp format YYYY-MM-DD--HH-MM-SS
-    timestamp_pattern = r"\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}$"
+    # Verify timestamp format YYYY-MM-DD--HH-MM-SS followed by the job identifier
+    timestamp_pattern = r"\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}--00000000-0000-4000-8000-000000000001$"
     assert re.search(timestamp_pattern, path)
 
 
@@ -778,12 +782,12 @@ async def test_generate_payload_path_shared_disk_success(monkeypatch, mocker):
     }
 
     owner_id = "test_user"
-    path = await dpr_module.generate_payload_path(owner_id)
+    path = await dpr_module.generate_payload_path(owner_id, JOB_ID)
 
     # Should use the first valid shared_disk
     assert path.startswith("/mnt/shared/test_user/")
 
-    timestamp_pattern = r"\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}$"
+    timestamp_pattern = r"\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}--00000000-0000-4000-8000-000000000001$"
     assert re.search(timestamp_pattern, path)
 
 
@@ -798,7 +802,7 @@ async def test_generate_payload_path_shared_disk_variable_error(monkeypatch, moc
     owner_id = "test_user"
 
     with pytest.raises(RuntimeError, match=r"Unable to load Prefect variable 'processing-storage-configuration'"):
-        await dpr_module.generate_payload_path(owner_id)
+        await dpr_module.generate_payload_path(owner_id, JOB_ID)
 
 
 async def test_generate_payload_path_shared_disk_no_valid_config(monkeypatch, mocker):
@@ -822,7 +826,7 @@ async def test_generate_payload_path_shared_disk_no_valid_config(monkeypatch, mo
         RuntimeError,
         match=r"Unable to find a shared disk path in Prefect variable 'processing-storage-configuration'",
     ):
-        await dpr_module.generate_payload_path(owner_id)
+        await dpr_module.generate_payload_path(owner_id, JOB_ID)
 
 
 async def test_generate_payload_path_shared_disk_empty_config(monkeypatch, mocker):
@@ -839,7 +843,7 @@ async def test_generate_payload_path_shared_disk_empty_config(monkeypatch, mocke
         RuntimeError,
         match=r"Unable to find a shared disk path in Prefect variable 'processing-storage-configuration'",
     ):
-        await dpr_module.generate_payload_path(owner_id)
+        await dpr_module.generate_payload_path(owner_id, JOB_ID)
 
 
 async def test_generate_payload_path_shared_disk_missing_storage_configuration_key(monkeypatch, mocker):
@@ -856,7 +860,23 @@ async def test_generate_payload_path_shared_disk_missing_storage_configuration_k
         RuntimeError,
         match=r"Unable to find a shared disk path in Prefect variable 'processing-storage-configuration'",
     ):
-        await dpr_module.generate_payload_path(owner_id)
+        await dpr_module.generate_payload_path(owner_id, JOB_ID)
+
+
+async def test_generate_payload_path_unique_per_job(monkeypatch):
+    """Concurrent runs started in the same second get different payload paths."""
+    monkeypatch.setattr(dpr_module, "KUBERENETES_COMMON_NAMESPACE_FOR_DASK_AND_PREFECT", False)
+    monkeypatch.setattr(dpr_module.time, "strftime", lambda _format: "2026-12-09--17-18-44")
+
+    paths = {
+        await dpr_module.generate_payload_path("test_user", job_id)
+        for job_id in (UUID("00000000-0000-4000-8000-000000000001"), UUID("00000000-0000-4000-8000-000000000002"))
+    }
+
+    assert paths == {
+        "s3://prip-rs-playground/test_user/2026-12-09--17-18-44--00000000-0000-4000-8000-000000000001",
+        "s3://prip-rs-playground/test_user/2026-12-09--17-18-44--00000000-0000-4000-8000-000000000002",
+    }
 
 
 # end of generate_payload_path tests

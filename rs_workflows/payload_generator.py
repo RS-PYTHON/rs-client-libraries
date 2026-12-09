@@ -21,7 +21,7 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import requests
 from prefect import task
@@ -866,7 +866,7 @@ def generate_payload(  # pylint: disable=unused-argument
     secrets = Secret.load(
         prefect_utils.format_env_user(prefect_utils.BLOCK_NAME_ENV_USER, flow_env.owner_id),
     ).get()  # type: ignore[union-attr]
-    storage_configuration = StorageConfig(secrets, logger)
+    storage_configuration = StorageConfig(secrets, logger, job_identifier=dpr_process_in.job_identifier)
     logger.info("Loading bucket configuration from rs-osam endpoint")
     bucket_configuration = fetch_csv_from_endpoint(os.environ["RSPY_HOST_OSAM"] + "/internal/configuration")
 
@@ -904,7 +904,7 @@ def _legacy_s3_chunk_parameters(unit_list: list[dict]) -> dict:
     return defaults
 
 
-def run_temporary_folder(temporary_folder: str | None, job_identifier: str) -> str | None:
+def run_temporary_folder(temporary_folder: str | None, job_identifier: UUID) -> str | None:
     """
     Return the temporary folder of the processor for a run: a folder of the run in the given temporary folder, if it
     is on a disk, that the flow deletes after the run, else the given temporary folder.
@@ -916,7 +916,7 @@ def run_temporary_folder(temporary_folder: str | None, job_identifier: str) -> s
     """
     if not temporary_folder or urlparse(temporary_folder).scheme.lower() not in ("", "file"):
         return temporary_folder
-    return os.path.join(temporary_folder, job_identifier, RUN_TEMPORARY_FOLDER)
+    return os.path.join(temporary_folder, str(job_identifier), RUN_TEMPORARY_FOLDER)
 
 
 def _resolve_temporary_path(step: WorkflowStep, storage_configuration: StorageConfig) -> None:
