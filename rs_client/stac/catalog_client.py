@@ -656,7 +656,7 @@ class CatalogClient(StacBase):  # type: ignore # pylint: disable=too-many-ancest
             item_id (str): ID of the item to patch.
             owner_id (str): Name of the item's owner. If missing, we use self.owner_id.
             patch_values (dict): Dictionary of values to patch in the STAC description of the item.
-            timeout (int): Timeout value for the HTTP request (optional, defaults to 30s).
+            timeout (int): Timeout value for the HTTP request (optional, defaults to 120s).
             raise_for_status (bool): If True, raise HTTPError in case of server error (optional, defaults to True).
 
         Returns:
@@ -691,7 +691,7 @@ class CatalogClient(StacBase):  # type: ignore # pylint: disable=too-many-ancest
             collection_id (str): ID of the Collection to patch.
             owner_id (str): Name of the collection's owner.
             patch_values (dict): Dictionary of values to patch in the STAC description of the collection.
-            timeout (int): Timeout value for the HTTP request (optional, defaults to 30s).
+            timeout (int): Timeout value for the HTTP request (optional, defaults to 120s).
             raise_for_status (bool): If True, raise HTTPError in case of server error (optional, defaults to True).
 
         Returns:
