@@ -372,6 +372,36 @@ def test_fix_dpr_item_s3_olci_l1():
     ]
 
 
+def test_fix_dpr_item_s3_olci_l2():
+    """The S3 OLCI L2 item declares the electro-optical extension without any of its fields: it is removed."""
+    item = Item(
+        id="S03OLCLFR_20261209T154637_00119_A0125_T131",
+        geometry={"type": "Point", "coordinates": [0, 0]},
+        bbox=[0, 0, 0, 0],
+        datetime=datetime(2026, 12, 9, tzinfo=timezone.utc),
+        properties={"eopf:origin_datetime": "2026-12-09T16:51:54.728000+00:00", "sat:orbit_state": "descending"},
+        stac_extensions=[
+            "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+            "https://stac-extensions.github.io/eo/v2.0.0/schema.json",
+            "https://stac-extensions.github.io/sat/v1.1.0/schema.json",
+        ],
+    )
+    item.add_asset("data", Asset(href="s3://bucket/item.zarr", roles=["data", "metadata"]))
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert item.stac_extensions == [
+        "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+        "https://stac-extensions.github.io/sat/v1.1.0/schema.json",
+    ]
+
+    # The extension is kept when one of its fields is used
+    item.stac_extensions.append("https://stac-extensions.github.io/eo/v2.0.0/schema.json")
+    item.properties["eo:cloud_cover"] = 71.7
+    catalog_flow.fix_dpr_item(item, MagicMock())
+    assert "https://stac-extensions.github.io/eo/v2.0.0/schema.json" in item.stac_extensions
+
+
 def test_fix_dpr_item_keeps_valid_content():
     """The classification values, valid projection shapes and used extensions are kept; the invalid class names are
     fixed and the grids that cannot be represented by a single shape are removed."""
