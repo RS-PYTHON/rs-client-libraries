@@ -16,6 +16,7 @@
 
 from typing import Any, Literal
 
+from rs_workflows.catalog_flow import CatalogPublishError
 from rs_workflows.flow_utils import FlowEnvArgs, FlowInputProduct, WorkflowType
 from rs_workflows.on_demand.common.events import emit_quicklook_event
 from rs_workflows.utils.dpr import ProcessorSettings, call_dpr_flow
@@ -29,14 +30,23 @@ async def process_olci(
     external_variables: dict[str, Any],
     workflow: WorkflowType,
 ) -> list[dict[str, Any]]:
-    """Run the OLCI processing of a level, then request the quicklooks of the generated products."""
-    products = await call_dpr_flow(
-        env=env_args,
-        settings=settings,
-        input_products=input_products,
-        external_variables=external_variables,
-        workflow=workflow,
-    )
+    """
+    Run the OLCI processing of a level, then request the quicklooks of the generated products.
+
+    When some products are not published, the quicklooks of the published ones are requested, then the error is
+    raised.
+    """
+    try:
+        products = await call_dpr_flow(
+            env=env_args,
+            settings=settings,
+            input_products=input_products,
+            external_variables=external_variables,
+            workflow=workflow,
+        )
+    except CatalogPublishError as error:
+        emit_olci_quicklook_event(level, env_args.owner_id, error.published_items)
+        raise
     emit_olci_quicklook_event(level, env_args.owner_id, products)
     return products
 

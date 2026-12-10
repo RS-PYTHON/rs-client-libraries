@@ -15,11 +15,11 @@
 """Unit tests for catalog_flow.py"""
 
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import responses
-from pystac import Item
+from pystac import Asset, Item
 from starlette import status
 
 from rs_client.stac import catalog_client
@@ -67,6 +67,8 @@ async def test_publish_tempfixes(
         "FlowEnv",
         lambda env: flow_env_mock,
     )
+    artifact_mock = AsyncMock()
+    monkeypatch.setattr(catalog_flow, "acreate_markdown_artifact", artifact_mock)
 
     # Mock add_item
     spy_add_item = mocker.spy(catalog_client.CatalogClient, "add_item")
@@ -102,6 +104,9 @@ async def test_publish_tempfixes(
     ]
 
     published_items = await catalog_flow.publish.fn(env, catalog_mapping, items_metadata_1)
+    artifact_mock.assert_awaited_once()
+    assert artifact_mock.call_args.kwargs["key"] == "stac-item-item1"
+    assert '"id": "item1"' in artifact_mock.call_args.kwargs["markdown"]
 
     # verify geometry and bbox were set to None
     _, added_collection, added_item = spy_add_item.call_args_list[0][0]
@@ -184,96 +189,83 @@ async def test_publish_tempfixes(
 
 
 @pytest.mark.asyncio
-async def test_publish_continues_after_item_publish_failure(
+async def test_publish_fails_after_publishing_next_items(
     mocker,
     monkeypatch,
     mocked_rspy_landing_pages,
 ):  # pylint: disable=unused-argument
-    """Test that publish continues to the next item if a catalog publish fails."""
+    """When some items of a batch fail, all the other items are published, each error is logged, then the task
+    fails with the published items."""
     env = FlowEnvArgs(owner_id=OWNER_ID)
 
     mock_logger = MagicMock()
-    mocker.patch(
-        "rs_workflows.catalog_flow.get_logger",
-        return_value=mock_logger,
-    )
-    mocker.patch(
-        "rs_common.geometry_fix.get_run_logger",
-        return_value=mock_logger,
-    )
+    mocker.patch("rs_workflows.catalog_flow.get_logger", return_value=mock_logger)
+    mocker.patch("rs_common.geometry_fix.get_run_logger", return_value=mock_logger)
 
-    real_catalog_client = catalog_client.CatalogClient(
+    flow_env_mock = MagicMock()
+    flow_env_mock.rs_client.get_catalog_client.return_value = catalog_client.CatalogClient(
         MOCKED_RSPY_WEBSITE,
         "test-api-key",
         OWNER_ID,
     )
-    flow_env_mock = MagicMock()
-    flow_env_mock.rs_client.get_catalog_client.return_value = real_catalog_client
     flow_env_mock.start_span.return_value.__enter__ = lambda self: MagicMock()
     flow_env_mock.start_span.return_value.__exit__ = lambda self, *args: None
-    monkeypatch.setattr(
-        catalog_flow,
-        "FlowEnv",
-        lambda env: flow_env_mock,
-    )
+    monkeypatch.setattr(catalog_flow, "FlowEnv", lambda env: flow_env_mock)
+    artifact_mock = AsyncMock()
+    monkeypatch.setattr(catalog_flow, "acreate_markdown_artifact", artifact_mock)
 
+    ids = [f"item{index}" for index in range(1, 11)]
+    # item3 cannot be prepared (no collection for its product type), the catalog rejects item5
     catalog_mapping = [
-        FlowGeneratedProduct(name="item1", product_type="S1_GRD", collection_name="OUTPUT_GRD_COLLECTION"),
-        FlowGeneratedProduct(name="item2", product_type="S1_GRD", collection_name="OUTPUT_GRD_COLLECTION"),
+        FlowGeneratedProduct(name=item_id, product_type="S1_GRD", collection_name="OUTPUT_GRD_COLLECTION")
+        for item_id in ids
+        if item_id != "item3"
+    ]
+    items_metadata = [
+        DprProcessedItemMetadata(
+            stac_item=Item(
+                id=item_id,
+                properties={"product:type": "S1_GRD"},
+                datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
+                geometry={"type": "Point", "coordinates": [0, 0]},
+                bbox=[0, 0, 0, 0],
+            ),
+            product_type="S1_GRD",
+            output_product_id=item_id,
+        )
+        for item_id in ids
     ]
 
-    item_1 = DprProcessedItemMetadata(
-        stac_item=Item(
-            id="item1",
-            properties={
-                "product:type": "S1_GRD",
-                "datetime": "2024-01-01T00:00:00Z",
-            },
-            datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
-            geometry={"type": "Point", "coordinates": [0, 0]},
-            bbox=[0, 0, 0, 0],
-        ),
-        product_type="S1_GRD",
-        output_product_id="item1",
-    )
-    item_2 = DprProcessedItemMetadata(
-        stac_item=Item(
-            id="item2",
-            properties={
-                "product:type": "S1_GRD",
-                "datetime": "2024-01-02T00:00:00Z",
-            },
-            datetime=datetime(2024, 1, 2, tzinfo=timezone.utc),
-            geometry={"type": "Point", "coordinates": [1, 1]},
-            bbox=[1, 1, 1, 1],
-        ),
-        product_type="S1_GRD",
-        output_product_id="item2",
-    )
-
-    def add_item_side_effect(collection_id, item, timeout=21600):
-        if item.id == "item1":
+    def add_item_side_effect(collection_id, item, timeout=21600):  # pylint: disable=unused-argument
+        if item.id == "item5":
             raise RuntimeError("catalog publish failed")
         response = MagicMock()
         response.status_code = status.HTTP_200_OK
         response.text = "ok"
         return response
 
-    add_item_mock = mocker.patch.object(
-        catalog_client.CatalogClient,
-        "add_item",
-        side_effect=add_item_side_effect,
-    )
+    add_item_mock = mocker.patch.object(catalog_client.CatalogClient, "add_item", side_effect=add_item_side_effect)
 
-    await catalog_flow.publish.fn(env, catalog_mapping, [item_1, item_2])
+    with pytest.raises(
+        catalog_flow.CatalogPublishError,
+        match=r"Failed to publish 2 item\(s\) to the catalog: \['item3', 'item5'\]",
+    ) as error:
+        await catalog_flow.publish.fn(env, catalog_mapping, items_metadata)
 
-    assert add_item_mock.call_count == 2
-    assert add_item_mock.call_args_list[0][0][1].id == "item1"
-    assert add_item_mock.call_args_list[1][0][1].id == "item2"
-    mock_logger.warning.assert_called_once()
-    warning_message = mock_logger.warning.call_args[0][0]
-    assert "catalog publish failed" in warning_message
-    assert "item1" in warning_message
+    published_ids = [item_id for item_id in ids if item_id not in ("item3", "item5")]
+    assert [call.args[1].id for call in add_item_mock.call_args_list] == [
+        item_id for item_id in ids if item_id != "item3"
+    ]
+    assert [item["id"] for item in error.value.published_items] == published_ids
+    mock_logger.warning.assert_not_called()
+    error_messages = [call.args[0] for call in mock_logger.error.call_args_list]
+    assert len(error_messages) == 2
+    assert "Could not find a collection" in error_messages[0] and "item3" in error_messages[0]
+    assert "catalog publish failed" in error_messages[1] and "item5" in error_messages[1]
+    # The items sent to the catalog are added as artifacts, the rejected one included
+    assert [call.kwargs["key"] for call in artifact_mock.call_args_list] == [
+        f"stac-item-{item_id}" for item_id in ids if item_id != "item3"
+    ]
 
 
 @pytest.mark.asyncio
@@ -340,3 +332,86 @@ def test_get_generated_product_collections():
 
     with pytest.raises(ValueError, match="cannot be '\\*' if the collection name is not specified"):
         catalog_flow.get_generated_product_collections([FlowGeneratedProduct(name="ANY", product_type="*")])
+
+
+def test_fix_dpr_item_s3_olci_l1():
+    """The S3 OLCI L1 item, as generated by the processor, is fixed so that the catalog accepts it."""
+    item = Item(
+        id="S03OLCEFR_20261209T154638_00119_A0125_TD73",
+        geometry={"type": "Point", "coordinates": [0, 0]},
+        bbox=[0, 0, 0, 0],
+        datetime=datetime(2026, 12, 9, tzinfo=timezone.utc),
+        properties={
+            "proj:shape": [{"name": "FR", "rows": 2724, "columns": 4865}],
+            "classification:classes": [
+                {"name": "invalid", "count": 203007, "percentage": 1.531867},
+                {"name": "duplicated", "percentage": 24.157585, "count": 3201426},
+                {"name": "saline_water", "percentage": 100.0},
+            ],
+        },
+        stac_extensions=[
+            "https://stac-extensions.github.io/classification/v2.0.0/schema.json",
+            "https://stac-extensions.github.io/view/v1.1.0/schema.json",
+            "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
+            "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+        ],
+    )
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert item.properties["proj:shape"] == [2724, 4865]
+    assert item.properties["classification:classes"] == [
+        {"name": "invalid", "count": 203007, "percentage": 1.531867, "value": 0},
+        {"name": "duplicated", "percentage": 24.157585, "count": 3201426, "value": 1},
+        {"name": "saline_water", "percentage": 100.0, "value": 2},
+    ]
+    # The view and scientific extensions are declared without any of their fields
+    assert item.stac_extensions == [
+        "https://stac-extensions.github.io/classification/v2.0.0/schema.json",
+        "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+    ]
+
+
+def test_fix_dpr_item_keeps_valid_content():
+    """The classification values, valid projection shapes and used extensions are kept; the invalid class names are
+    fixed and the grids that cannot be represented by a single shape are removed."""
+    extensions = [
+        "https://stac-extensions.github.io/classification/v2.0.0/schema.json",
+        "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+        "https://stac-extensions.github.io/view/v1.1.0/schema.json",
+    ]
+    item = Item(
+        id="item",
+        geometry={"type": "Point", "coordinates": [0, 0]},
+        bbox=[0, 0, 0, 0],
+        datetime=datetime(2026, 12, 9, tzinfo=timezone.utc),
+        properties={
+            "proj:shape": [{"name": "FR", "rows": 2, "columns": 3}, {"name": "RR", "rows": 1, "columns": 1}],
+            "classification:classes": [
+                {"name": "no value"},
+                {"name": "zero", "value": 0},
+                {"name": "two", "value": 2},
+                {"name": "bool", "value": True},
+            ],
+        },
+        stac_extensions=list(extensions),
+    )
+    item.add_asset("data", Asset(href="s3://bucket/item.zarr", extra_fields={"proj:code": "EPSG:4326"}))
+    item.assets["data"].extra_fields["view:sun_elevation"] = 10.0
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert "proj:shape" not in item.properties
+    assert item.properties["classification:classes"] == [
+        {"name": "no_value", "value": 1},
+        {"name": "zero", "value": 0},
+        {"name": "two", "value": 2},
+        {"name": "bool", "value": 3},
+    ]
+    # The projection and view fields of the asset keep their extensions
+    assert item.stac_extensions == extensions
+
+    shape = [2, 3]
+    item.properties["proj:shape"] = shape
+    catalog_flow.fix_dpr_item(item, MagicMock())
+    assert item.properties["proj:shape"] == shape

@@ -16,11 +16,13 @@
 
 import json
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 
 from prefect import flow, runtime, task
-from pystac import ItemCollection, Link
+from prefect.artifacts import acreate_markdown_artifact
+from pystac import Item, ItemCollection, Link
 
 from rs_client.stac.catalog_client import CatalogClient
 from rs_common.geometry_fix import fix_geojson_geometry
@@ -81,6 +83,163 @@ async def catalog_search(
 #################
 
 
+class CatalogPublishError(RuntimeError):
+    """Some items could not be published to the catalog. The other items are published."""
+
+    def __init__(self, message: str, published_items: list[dict[str, Any]] | None = None):
+        super().__init__(message)
+        self.published_items: list[dict[str, Any]] = published_items or []
+
+    def __reduce__(self):
+        """Keep the published items when the exception is serialized by Prefect."""
+        return (type(self), (str(self), self.published_items))
+
+
+# Prefixes of the fields of the STAC extensions that the DPR processors may declare without using them.
+# The schema of these extensions requires at least one of their fields.
+DPR_EXTENSION_FIELD_PREFIXES = {
+    "classification": "classification:",
+    "projection": "proj:",
+    "scientific": "sci:",
+    "view": "view:",
+}
+CLASSIFICATION_NAME_INVALID_CHARACTERS = re.compile(r"[^0-9A-Za-z_-]")
+ARTIFACT_KEY_INVALID_CHARACTERS = re.compile(r"[^a-z0-9-]")
+
+
+def _has_field_with_prefix(value: Any, prefix: str) -> bool:
+    """Return whether a key of the JSON value, at any depth, starts with the prefix."""
+    if isinstance(value, dict):
+        return any(
+            (isinstance(key, str) and key.startswith(prefix)) or _has_field_with_prefix(val, prefix)
+            for key, val in value.items()
+        )
+    if isinstance(value, list):
+        return any(_has_field_with_prefix(val, prefix) for val in value)
+    return False
+
+
+def _fix_classification_classes(item: Item, logger) -> None:
+    """
+    Make the `classification:classes` of the item compliant to the classification extension: the DPR processors
+    give classes without the required integer `value` (e.g. S3 OLCI L1: their pixel statistics), or with names that
+    do not match the required pattern.
+    """
+    classes = item.properties.get("classification:classes")
+    if not isinstance(classes, list):
+        return
+    used_values = {cls["value"] for cls in classes if isinstance(cls, dict) and _is_integer(cls.get("value"))}
+    next_value = 0
+    added_values: dict[Any, int] = {}
+    for cls in classes:
+        if not isinstance(cls, dict):
+            continue
+        name = cls.get("name")
+        if isinstance(name, str) and CLASSIFICATION_NAME_INVALID_CHARACTERS.search(name):
+            cls["name"] = CLASSIFICATION_NAME_INVALID_CHARACTERS.sub("_", name)
+            logger.warning(f"Classification class name {name!r} is not valid. Renamed to {cls['name']!r}.")
+        if not _is_integer(cls.get("value")):
+            while next_value in used_values:
+                next_value += 1
+            cls["value"] = next_value
+            used_values.add(next_value)
+            added_values[cls.get("name")] = next_value
+    if added_values:
+        logger.warning(f"Classification classes without integer value. Values set: {added_values}")
+
+
+def _is_integer(value: Any) -> bool:
+    """Return whether the value is a JSON integer."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _fix_projection_shape(item: Item, logger) -> None:
+    """
+    Make the `proj:shape` of the item compliant to the projection extension: [rows, columns]. The DPR processors give
+    a list of named grids instead (e.g. S3 OLCI L1: `[{"name": "FR", "rows": 2724, "columns": 4865}]`).
+    """
+    shape = item.properties.get("proj:shape")
+    if shape is None or (isinstance(shape, list) and all(_is_integer(size) for size in shape)):
+        return
+    if (
+        isinstance(shape, list)
+        and len(shape) == 1
+        and isinstance(shape[0], dict)
+        and _is_integer(shape[0].get("rows"))
+        and _is_integer(shape[0].get("columns"))
+    ):
+        item.properties["proj:shape"] = [shape[0]["rows"], shape[0]["columns"]]
+        logger.warning(f"proj:shape {shape} is not valid. Set to {item.properties['proj:shape']}.")
+    else:
+        del item.properties["proj:shape"]
+        logger.warning(f"proj:shape {shape} is not valid. Removed.")
+
+
+def _remove_unused_extensions(item: Item, logger) -> None:
+    """Remove the STAC extensions declared by the DPR processors without any of their fields."""
+    item_dict = item.to_dict(include_self_link=False, transform_hrefs=False)
+    for extension in list(item.stac_extensions):
+        match = re.match(r"https://stac-extensions\.github\.io/([^/]+)/", extension)
+        prefix = DPR_EXTENSION_FIELD_PREFIXES.get(match.group(1)) if match else None
+        if prefix and not _has_field_with_prefix(item_dict, prefix):
+            item.stac_extensions.remove(extension)
+            logger.warning(f"STAC extension {extension} is declared but none of its fields is used. Removed.")
+
+
+def fix_dpr_item(item: Item, logger) -> None:
+    """
+    Fix the content of a STAC item generated by a DPR processor so that the catalog accepts it.
+
+    TEMPFIX: these fixes should be done by the DPR processors.
+    """
+    # Items generated by DPR may contain empty geometry list
+    if not item.geometry:
+        item.geometry = None
+    fix_geojson_geometry(item)
+    # Items generated by DPR may contain empty bbox list
+    if not item.bbox:
+        item.bbox = None
+    instruments = item.properties.get("instruments")
+    if instruments is not None and not isinstance(instruments, list):
+        item.properties["instruments"] = [instruments]
+    # Items generated by DPR may contain other
+    # values than  ['producer', 'licensor', 'processor', 'host'] for ['properties']['providers']['roles']
+    valid_roles = {"producer", "licensor", "processor", "host"}
+    providers = item.properties.get("providers", [])
+    valid_providers = []
+    for provider in providers:
+        name = provider.get("name")
+        if not isinstance(name, str) or not name:
+            logger.warning("Provider name must be a nonempty string. Removing provider.")
+            continue
+        roles = provider.get("roles")
+        # ensure roles is a list before checking
+        if isinstance(roles, list):
+            # find first invalid role; returns None if all are valid
+            invalid_role = next((r for r in roles if r not in valid_roles), None)
+            if invalid_role:
+                logger.warning(
+                    f"Provider role '{invalid_role}' is not valid. Valid roles: {valid_roles}. Removing provider.",
+                )
+                continue
+        valid_providers.append(provider)
+    if item.properties.get("providers"):
+        item.properties["providers"] = valid_providers
+    _fix_classification_classes(item, logger)
+    _fix_projection_shape(item, logger)
+    _remove_unused_extensions(item, logger)
+
+
+async def _create_item_artifact(item: Item, target_collection: str) -> None:
+    """Add the STAC item, as sent to the catalog, as an artifact of the flow run."""
+    key = ARTIFACT_KEY_INVALID_CHARACTERS.sub("-", f"stac-item-{item.id}".lower())
+    await acreate_markdown_artifact(
+        key=key,
+        markdown=f"# STAC item {item.id}\n\n```json\n{json.dumps(item.to_dict(), indent=2)}\n```",
+        description=f"STAC item {item.id} published to the catalog collection {target_collection}",
+    )
+
+
 @task(name="Publish to catalog")
 async def publish(
     env: FlowEnvArgs,
@@ -88,120 +247,96 @@ async def publish(
     items_metadata: list[DprProcessedItemMetadata],
 ) -> list[dict[str, Any]]:
     """
-    Publish items to the catalog
+    Publish items to the catalog.
+
+    Each item is added as an artifact of the flow run. When an item cannot be prepared or the catalog rejects it, the
+    error is logged and the next items are published anyway (cf request from story 1125), then the task fails.
 
     Args:
         env: Prefect flow environment
-        collection: Catalog collection identifier where the items are published
+        generated_product_to_collection_identifier: Catalog collections of the generated products
         items_metadata: List of DprProcessedItemMetadata containing items to publish
 
     Returns:
-        The successfully published STAC items serialized as JSON-compatible dictionaries.
+        The published STAC items serialized as JSON-compatible dictionaries.
+
+    Raises:
+        CatalogPublishError: If some items are not published. Its `published_items` are the published items.
     """
     logger = get_logger()
     flow_env = FlowEnv(env)
 
     catalog_client: CatalogClient = flow_env.rs_client.get_catalog_client()
     published_items: list[dict[str, Any]] = []
+    failed_item_ids: list[str] = []
 
     with flow_env.start_span(__name__, "publish-to-catalog"):
         for item_metadata in items_metadata:
             item = item_metadata.stac_item
             try:
-                # Resolve destination collection using metadata from STAC item
-                target_collection = resolve_collection(
-                    item_metadata,
-                    generated_product_to_collection_identifier,
+                published_items.append(
+                    await _publish_item(catalog_client, item_metadata, generated_product_to_collection_identifier),
                 )
-                # TEMPFIX: Items generated by DPR with [] as geometry
-                # Also, remove some fields that s1 l0 processor is not compliant with
-                # regarding the catalog ingestion
-                # TEMPFIX: Items generated by DPR may contain empty geometry list
-                if not item.geometry:
-                    item.geometry = None
-                fix_geojson_geometry(item)
-                # TEMPFIX: Items generated by DPR may contain empty bbox list
-                if not item.bbox:
-                    item.bbox = None
-                instruments = item.properties.get("instruments")
-                if instruments is not None and not isinstance(instruments, list):
-                    item.properties["instruments"] = [instruments]
-                # TEMPFIX: Items generated by DPR may contain other
-                # values than  ['producer', 'licensor', 'processor', 'host'] for ['properties']['providers']['roles']
-                valid_roles = {"producer", "licensor", "processor", "host"}
-                providers = item.properties.get("providers", [])
-                valid_providers = []
-                for provider in providers:
-                    name = provider.get("name")
-                    if not isinstance(name, str) or not name:
-                        logger.warning("Provider name must be a nonempty string. Removing provider.")
-                        continue
-                    roles = provider.get("roles")
-                    # ensure roles is a list before checking
-                    if isinstance(roles, list):
-                        # find first invalid role; returns None if all are valid
-                        invalid_role = next((r for r in roles if r not in valid_roles), None)
-                        if invalid_role:
-                            logger.warning(
-                                f"Provider role '{invalid_role}' is not valid. "
-                                f"Valid roles: {valid_roles}. Removing provider.",
-                            )
-                            continue
-                    valid_providers.append(provider)
-                if item.properties.get("providers"):
-                    item.properties["providers"] = valid_providers
-                # TEMPFIX END
-
-                # Add processing url link for each STAC item
-                platform = os.environ.get("RSPY_PREFECT_URL")
-
-                item.add_link(
-                    Link(
-                        rel="processing-execution",
-                        media_type="application/json",
-                        target=f"{platform}/runs/flow-run/{runtime.flow_run.id}",
-                    ),
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                # continue to the next item (cf request from story 1125), the task fails at the end
+                logger.error(
+                    f"Exception `{e}` while preparing/publishing item `{item.id}`: "
+                    f"{json.dumps(item.to_dict(), indent=2)}",
+                    exc_info=True,
                 )
-
-                logger.info(
-                    "Publishing product %s to %s. This may take a while...",
-                    item.id,
-                    target_collection,
-                )
-
-                # Publish item to catalog
-                # TODO: adjust timeout as needed. Current value is 6 hours.
-                logger.info(
-                    "Using timeout of 21600 seconds for catalog item publishing",
-                )
-                try:
-                    response = catalog_client.add_item(target_collection, item, timeout=21600)
-                except Exception as e:  # pylint: disable=broad-exception-caught
-                    # continue to the next item (cf request from story 1125)
-                    logger.warning(
-                        f"Exception `{e}` while publishing item: {json.dumps(item.to_dict(), indent=2)}",
-                    )
-                    continue
-                logger.info(
-                    "Publishing product %s to %s done. Response %s with message: \n%s",
-                    item.id,
-                    target_collection,
-                    response.status_code,
-                    response.text,
-                )
-                published_item = item.to_dict()
-                published_item["collection"] = target_collection
-                published_items.append(published_item)
-
-            except Exception as e:
-                # Re-raise with full item context for easier debugging
-                raise RuntimeError(
-                    f"Exception `{e}` while preparing/publishing "
-                    f"item `{item.id}`: {json.dumps(item.to_dict(), indent=2)}",
-                ) from e
+                failed_item_ids.append(item.id)
 
     logger.info("End catalog publishing")
+    if failed_item_ids:
+        raise CatalogPublishError(
+            f"Failed to publish {len(failed_item_ids)} item(s) to the catalog: {failed_item_ids}. "
+            f"Published item(s): {[item['id'] for item in published_items]}",
+            published_items,
+        )
     return published_items
+
+
+async def _publish_item(
+    catalog_client: CatalogClient,
+    item_metadata: DprProcessedItemMetadata,
+    generated_product_to_collection_identifier: list[FlowGeneratedProduct],
+) -> dict[str, Any]:
+    """Fix an item, add it as an artifact of the flow run and publish it to the catalog.
+
+    Returns:
+        The published STAC item serialized as a JSON-compatible dictionary.
+    """
+    logger = get_logger()
+    item = item_metadata.stac_item
+    # Resolve destination collection using metadata from STAC item
+    target_collection = resolve_collection(item_metadata, generated_product_to_collection_identifier)
+    fix_dpr_item(item, logger)
+
+    # Add processing url link for each STAC item
+    platform = os.environ.get("RSPY_PREFECT_URL")
+    item.add_link(
+        Link(
+            rel="processing-execution",
+            media_type="application/json",
+            target=f"{platform}/runs/flow-run/{runtime.flow_run.id}",
+        ),
+    )
+    await _create_item_artifact(item, target_collection)
+
+    logger.info("Publishing product %s to %s. This may take a while...", item.id, target_collection)
+    # TODO: adjust timeout as needed. Current value is 6 hours.
+    logger.info("Using timeout of 21600 seconds for catalog item publishing")
+    response = catalog_client.add_item(target_collection, item, timeout=21600)
+    logger.info(
+        "Publishing product %s to %s done. Response %s with message: \n%s",
+        item.id,
+        target_collection,
+        response.status_code,
+        response.text,
+    )
+    published_item = item.to_dict()
+    published_item["collection"] = target_collection
+    return published_item
 
 
 @task(name="search-catalog")

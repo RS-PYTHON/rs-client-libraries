@@ -210,6 +210,14 @@ When it is completed, the flow creates the STAC items of the generated products,
 inputs and ADFs, and publishes them in the catalog collections given by the
 `generated_product_to_collection_identifier` parameter.
 
+Before publishing, the flow fixes the content of the items that the processors generate and that the STAC schemas
+reject, with a warning for each fix: empty geometry or bbox, invalid providers, classification classes without
+integer `value`, `proj:shape` given as a list of named grids, STAC extensions declared without any of their fields.
+Each item is added as a `stac-item-<item id>` [artifact](index.md#artifacts) of the run. When an item cannot be
+prepared or the catalog rejects it, the error is logged and the other items are published anyway: the events of the
+published products are emitted, so the next processings of the chain start from them, the quicklooks of the
+published products are requested (S3 OLCI, S1 ARD), then the run fails.
+
 ### Options of the processing in the payload
 
 The `process` field of the `env_args` parameter ([`FlowEnvProcess`](index.md#common-parameters)) sets the options of

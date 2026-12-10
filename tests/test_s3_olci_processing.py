@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from rs_workflows.catalog_flow import CatalogPublishError
 from rs_workflows.flow_utils import (
     FlowEnvArgs,
     FlowEnvProcess,
@@ -104,6 +105,20 @@ async def test_process_olci(mocker, level):
         external_variables={"start_datetime": "start"},
         workflow=WorkflowType.ON_DEMAND,
     )
+    emit_quicklook_event.assert_called_once_with(level, "owner", GENERATED_PRODUCTS)
+
+
+@pytest.mark.parametrize("level", ["l1", "l2"])
+async def test_process_olci_requests_the_quicklooks_of_the_published_products_on_publish_failure(mocker, level):
+    """When some products are not published, the quicklooks of the published ones are requested, then the flow
+    fails."""
+    error = CatalogPublishError("Failed to publish 1 item(s)", GENERATED_PRODUCTS)
+    mocker.patch.object(s3_processing_utils, "call_dpr_flow", new=AsyncMock(side_effect=error))
+    emit_quicklook_event = mocker.patch.object(s3_processing_utils, "emit_olci_quicklook_event")
+
+    with pytest.raises(CatalogPublishError):
+        await s3_processing_utils.process_olci(level, ENV_ARGS, SETTINGS, [], {}, WorkflowType.SYSTEMATIC)
+
     emit_quicklook_event.assert_called_once_with(level, "owner", GENERATED_PRODUCTS)
 
 

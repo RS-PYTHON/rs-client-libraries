@@ -32,6 +32,7 @@ from rs_client.ogcapi.dpr_client import (
     DprProcessor,
 )
 from rs_workflows.catalog_flow import (
+    CatalogPublishError,
     check_collections_exist,
     get_generated_product_collections,
 )
@@ -287,7 +288,13 @@ async def call_dpr_flow(
 
     logger.info("🛈 Starting DPR processing for %s", settings.processor.name)
     logger.info("🛈 DPR process input:\n%s", a_process.model_dump_json(indent=2))
-    published_items = await dpr_processing_task(a_process)
+    try:
+        published_items = await dpr_processing_task(a_process)
+    except CatalogPublishError as error:
+        # Some products are not published: the next processings of the chain still start from the published ones
+        logger.error("❌ DPR processing published only %d product(s)", len(error.published_items))
+        emit_product_generated_events(env.owner_id, error.published_items, workflow)
+        raise
     logger.info("🛈 DPR processing generated %d product(s)", len(published_items))
     emit_product_generated_events(env.owner_id, published_items, workflow)
     return published_items
