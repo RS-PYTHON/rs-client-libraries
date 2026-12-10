@@ -127,6 +127,7 @@ The flows publish [Prefect artifacts](https://docs.prefect.io/v3/concepts/artifa
 |---|---|---|
 | `dpr-task-table` | `process-generic` | The task table of the processor. |
 | `dpr-payload` | `process-generic` | The payload file sent to the processor (without the secrets). |
+| `stac-item-<item id>` | flows that publish products in the catalog | The STAC item of each product, as sent to the catalog (also when the catalog rejects it). |
 | `aux-cql2-filter` | `process-generic` | The CQL2 filters used to select the auxiliary files. |
 | `auxiliary-stac-item` | `stage-aux-cql2` | The staged auxiliary items. |
 | `dask-cluster-configuration` | processing flows | The configuration of the Dask cluster used. |

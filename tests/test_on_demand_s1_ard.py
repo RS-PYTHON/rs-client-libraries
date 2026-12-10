@@ -23,6 +23,7 @@ from uuid import UUID
 import pytest
 from pystac import Item, ItemCollection
 
+from rs_workflows import catalog_flow
 from rs_workflows.flow_utils import FlowEnvArgs, WorkflowType
 from rs_workflows.on_demand.sentinel1 import s1_ard
 from rs_workflows.payload_generator import EDH_API_KEY_ENV_VAR
@@ -168,6 +169,26 @@ async def test_process_s1ard_calls_dpr_flow(mocker):
     assert {p.collection_name for p in kwargs["input_products"]} == {"s01siwslc"}
     assert kwargs["pipeline"] == "SLC__1_NRB__1"
     assert kwargs["temporary_folder"] == s1_ard.TEMPORARY_FOLDER
+    emit_quicklook_event.assert_called_once_with(
+        "rs-python.s1-ard.quicklook-inputs-ready",
+        "rs-python.s1-ard-result",
+        "S1 ARD products",
+        ENV_ARGS.owner_id,
+        products,
+    )
+
+
+async def test_process_s1ard_requests_the_quicklooks_of_the_published_products_on_publish_failure(mocker):
+    """When some products are not published, the quicklooks of the published ones are requested, then the flow
+    fails."""
+    dpr_mock = _patch(mocker, _items("IW", "IW"))
+    products = [{"id": "nrb-item", "collection": "s01siwnrb", "properties": {"product:type": "S01SIWNRB"}}]
+    dpr_mock.side_effect = catalog_flow.CatalogPublishError("Failed to publish 1 item(s)", products)
+    emit_quicklook_event = mocker.patch.object(s1_ard, "emit_quicklook_event")
+
+    with pytest.raises(catalog_flow.CatalogPublishError):
+        await s1_ard.process_s1ard.fn([SLC_IW_1, SLC_IW_2], date(2026, 4, 8), ENV_ARGS)
+
     emit_quicklook_event.assert_called_once_with(
         "rs-python.s1-ard.quicklook-inputs-ready",
         "rs-python.s1-ard-result",
@@ -537,13 +558,6 @@ async def test_publish_reference_db(mocker):
     assert [(m.output_product_id, m.product_type, m.stac_item.id) for m in items_metadata] == [
         (REFERENCE_DB_UUID, "ADF_REFDB", REFERENCE_DB_UUID),
     ]
-
-
-async def test_publish_reference_db_fails_if_not_published(mocker):
-    """The flow fails if the catalog rejects the REFERENCE_DB item: the publish task only logs a warning."""
-    mocker.patch.object(s1_ard.catalog_flow, "publish", new=AsyncMock(return_value=[]))
-    with pytest.raises(RuntimeError, match="not published"):
-        await s1_ard._publish_reference_db(flow_env_mock(), REFERENCE_DB_PATH, _slc_item())
 
 
 async def test_process_s1ard_reads_the_prefect_blocks_before_checking_the_dask_clusters(mocker, monkeypatch):

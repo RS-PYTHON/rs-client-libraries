@@ -674,10 +674,12 @@ async def test_publish_skips_when_no_matching_output_collection(
         ),
     ]
 
-    with pytest.raises(RuntimeError) as error:
+    mock_logger = mocker.patch("rs_workflows.catalog_flow.get_logger").return_value
+    with pytest.raises(catalog_flow.CatalogPublishError, match=r"\['item1'\]") as error:
         await catalog_flow.publish.fn(env, catalog_collection_identifier, items)
-        spy_add_item.assert_not_called()
-    assert "Could not find a collection to publish the stac_item from" in str(error.value.__cause__)
+    spy_add_item.assert_not_called()
+    assert error.value.published_items == []
+    assert "Could not find a collection to publish the stac_item from" in mock_logger.error.call_args[0][0]
 
 
 @pytest.mark.parametrize("mandatory", [False, True])

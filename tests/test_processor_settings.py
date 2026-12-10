@@ -22,6 +22,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from rs_client.ogcapi.dpr_client import DprPipeline, DprProcessor
+from rs_workflows.catalog_flow import CatalogPublishError
 from rs_workflows.flow_utils import (
     FlowEnvArgs,
     FlowInputProduct,
@@ -200,6 +201,23 @@ def _patch_dpr_flow(mocker):
     dpr_processing = mocker.patch.object(dpr, "dpr_processing_task", new=AsyncMock(return_value=PUBLISHED_ITEMS))
     emit_events = mocker.patch.object(dpr, "emit_product_generated_events")
     return dpr_processing, emit_events
+
+
+async def test_call_dpr_flow_emits_the_events_of_the_published_products_on_publish_failure(mocker):
+    """When some products are not published, the events of the published ones are emitted, then the flow fails."""
+    dpr_processing, emit_events = _patch_dpr_flow(mocker)
+    dpr_processing.side_effect = CatalogPublishError("Failed to publish 1 item(s)", PUBLISHED_ITEMS)
+
+    with pytest.raises(CatalogPublishError, match="Failed to publish 1 item"):
+        await dpr.call_dpr_flow(
+            ENV_ARGS,
+            processor_settings(),
+            INPUT_PRODUCTS,
+            EXTERNAL_VARIABLES,
+            WorkflowType.SYSTEMATIC,
+        )
+
+    emit_events.assert_called_once_with(ENV_ARGS.owner_id, PUBLISHED_ITEMS, WorkflowType.SYSTEMATIC)
 
 
 @pytest.mark.parametrize("workflow", [WorkflowType.ON_DEMAND, WorkflowType.SYSTEMATIC])
