@@ -30,7 +30,11 @@ from shapely.geometry import (
     shape,
 )
 
-from rs_common.geometry_fix import fix_geojson_geometry, reduce_geometry_collection
+from rs_common.geometry_fix import (
+    fix_geojson_geometry,
+    is_degenerate_ring,
+    reduce_geometry_collection,
+)
 
 # S3 OLCI L0 footprint (S03OLCL0__20261109T121139_0056_A080_T9E5.zarr) whose last vertex is duplicated with a
 # 2e-14 longitude difference: make_valid turns it into GeometryCollection(Polygon, LineString).
@@ -174,3 +178,82 @@ def test_fix_geojson_geometry_does_not_reorder_other_invalid_polygons():
     fix_geojson_geometry(item)
 
     assert isinstance(shape(item.geometry), MultiPolygon)
+
+
+# First part of the S3 SLSTR L0 footprint (S03SLSL0__20261210T125055_00299_A0138_T715.zarr): 4 positions that differ
+# by 3e-14 degrees. Shapely keeps it as a valid polygon, but the catalog rejects it: "degenerate ring area is zero".
+SLSTR_L0_SLIVER = [
+    (120.68084270338224, 62.29242949091637),
+    (120.68084270338227, 62.29242949091637),
+    (120.68084270338227, 62.292429490916376),
+    (120.68084270338224, 62.29242949091637),
+]
+# Second part of this footprint, a valid swath
+SLSTR_L0_SWATH = [
+    (117.96935989232267, 65.3327520665417),
+    (119.3919998045059, 63.81808569029857),
+    (120.68084270338227, 62.292429490916376),
+    (120.68603330221347, 62.29324924373789),
+    (119.39743645474758, 63.818949585448735),
+    (117.97506534099912, 65.33366542633728),
+    (116.39383858995618, 66.83532853647745),
+    (114.6224722922891, 68.32131532902137),
+    (112.6216316073849, 69.78825895723088),
+    (110.34149620615545, 71.2317863193966),
+    (107.7186014975627, 72.64614697013526),
+    (104.67187925220037, 74.02368737202735),
+    (101.09805902355384, 75.35410878495652),
+    (96.86725767458009, 76.62343795485498),
+    (91.82117884681614, 77.81266213868162),
+    (91.8126191745902, 77.81085604659037),
+    (96.8588210745701, 76.62178990284715),
+    (101.08990569019542, 75.35260086371709),
+    (104.66408455790949, 74.02230218034354),
+    (107.71119120017894, 72.64486877837956),
+    (110.33446857409174, 71.23060140033736),
+    (112.61497058974993, 69.78715553310728),
+    (114.61615510615087, 68.3202833676331),
+    (116.38783997857817, 66.83435950756925),
+    (117.96935989232267, 65.3327520665417),
+]
+
+
+def test_fix_geojson_geometry_removes_zero_area_polygons():
+    """A MultiPolygon part that the catalog rejects because its area is zero is removed."""
+    assert Polygon(SLSTR_L0_SLIVER).is_valid
+    assert is_degenerate_ring(SLSTR_L0_SLIVER)
+    item = _item({"type": "MultiPolygon", "coordinates": [[SLSTR_L0_SLIVER], [SLSTR_L0_SWATH]]})
+
+    fix_geojson_geometry(item)
+
+    assert item.geometry["type"] == "Polygon"
+    fixed = shape(item.geometry)
+    assert fixed.is_valid
+    assert fixed.exterior.is_ccw
+    assert fixed.equals(Polygon(SLSTR_L0_SWATH))
+    assert not is_degenerate_ring(item.geometry["coordinates"][0])
+    assert tuple(item.bbox) == pytest.approx(fixed.bounds)
+
+
+def test_fix_geojson_geometry_removes_zero_area_holes_and_keeps_multipolygons():
+    """The zero area holes are removed, and a MultiPolygon with several valid parts stays a MultiPolygon."""
+    square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+    other = [(2.0, 0.0), (3.0, 0.0), (3.0, 1.0), (2.0, 1.0), (2.0, 0.0)]
+    sliver_hole = [(0.5, 0.5), (0.5, 0.5 + 1e-15), (0.5 + 1e-15, 0.5), (0.5, 0.5)]
+    item = _item({"type": "MultiPolygon", "coordinates": [[square, sliver_hole], [other]]})
+
+    fix_geojson_geometry(item)
+
+    assert item.geometry["type"] == "MultiPolygon"
+    assert [len(polygon) for polygon in item.geometry["coordinates"]] == [1, 1]
+    assert shape(item.geometry).equals(MultiPolygon([Polygon(square), Polygon(other)]))
+
+
+def test_fix_geojson_geometry_keeps_fully_degenerate_footprint():
+    """With no footprint of positive area left, the geometry is kept as is: there is nothing better to publish."""
+    item = _item({"type": "MultiPolygon", "coordinates": [[SLSTR_L0_SLIVER]]})
+
+    fix_geojson_geometry(item)
+
+    assert item.geometry["type"] == "MultiPolygon"
+    assert len(item.geometry["coordinates"]) == 1

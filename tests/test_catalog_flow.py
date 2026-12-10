@@ -445,3 +445,59 @@ def test_fix_dpr_item_keeps_valid_content():
     item.properties["proj:shape"] = shape
     catalog_flow.fix_dpr_item(item, MagicMock())
     assert item.properties["proj:shape"] == shape
+
+
+def test_fix_dpr_item_s3_hktm_raw():
+    """The satellite fields given with placeholder values by the S3 HKTM raw processor are removed."""
+    sat_extension = "https://stac-extensions.github.io/sat/v1.1.0/schema.json"
+    item = Item(
+        id="S03HKMRAW_20261210T134749_00000_A-001_TDF7",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2026, 12, 10, tzinfo=timezone.utc),
+        properties={
+            "sat:absolute_orbit": -1,
+            "sat:anx_datetime": -1,
+            "sat:orbit_cycle": None,
+            "sat:orbit_state": "",
+            "sat:platform_international_designator": "2016-011A",
+            "sat:relative_orbit": -1,
+        },
+        stac_extensions=[sat_extension],
+    )
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert {key: value for key, value in item.properties.items() if key.startswith("sat:")} == {
+        "sat:platform_international_designator": "2016-011A",
+    }
+    assert item.stac_extensions == [sat_extension]
+
+    # Without any satellite field left, the extension is removed
+    del item.properties["sat:platform_international_designator"]
+    catalog_flow.fix_dpr_item(item, MagicMock())
+    assert not item.stac_extensions
+
+
+def test_fix_dpr_item_keeps_valid_satellite_fields():
+    """The valid satellite fields are kept."""
+    properties = {
+        "sat:absolute_orbit": 56321,
+        "sat:relative_orbit": 138,
+        "sat:orbit_cycle": 147,
+        "sat:orbit_state": "ascending",
+        "sat:anx_datetime": "2026-12-10T12:17:16.123456Z",
+        "sat:platform_international_designator": "2016-011A",
+    }
+    item = Item(
+        id="item",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2026, 12, 10, tzinfo=timezone.utc),
+        properties=dict(properties),
+        stac_extensions=["https://stac-extensions.github.io/sat/v1.1.0/schema.json"],
+    )
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert {key: value for key, value in item.properties.items() if key.startswith("sat:")} == properties
