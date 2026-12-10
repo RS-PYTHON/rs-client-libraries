@@ -17,7 +17,8 @@
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from datetime import datetime
 from typing import Any
 
 from prefect import flow, runtime, task
@@ -101,6 +102,7 @@ DPR_EXTENSION_FIELD_PREFIXES = {
     "classification": "classification:",
     "eo": "eo:",
     "projection": "proj:",
+    "sat": "sat:",
     "scientific": "sci:",
     "view": "view:",
 }
@@ -176,6 +178,44 @@ def _fix_projection_shape(item: Item, logger) -> None:
         logger.warning(f"proj:shape {shape} is not valid. Removed.")
 
 
+def _is_positive_integer(value: Any) -> bool:
+    """Return whether the value is a JSON integer greater than or equal to 1."""
+    return _is_integer(value) and value >= 1
+
+
+def _is_datetime(value: Any) -> bool:
+    """Return whether the value is an RFC 3339 date-time string."""
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+# Validity of the satellite extension fields, from https://stac-extensions.github.io/sat/v1.1.0/schema.json
+SATELLITE_FIELD_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "sat:absolute_orbit": _is_positive_integer,
+    "sat:relative_orbit": _is_positive_integer,
+    "sat:orbit_cycle": _is_positive_integer,
+    "sat:orbit_state": lambda value: value in ("ascending", "descending", "geostationary"),
+    "sat:anx_datetime": _is_datetime,
+    "sat:platform_international_designator": lambda value: isinstance(value, str) and bool(value),
+}
+
+
+def _fix_satellite_fields(item: Item, logger) -> None:
+    """
+    Remove the satellite extension fields with an invalid value. The DPR processors give placeholder values when the
+    orbit is unknown (e.g. S3 HKTM raw: `sat:absolute_orbit: -1`, `sat:orbit_cycle: null`, `sat:orbit_state: ""`).
+    """
+    for field, is_valid in SATELLITE_FIELD_CHECKS.items():
+        if field in item.properties and not is_valid(item.properties[field]):
+            value = item.properties.pop(field)
+            logger.warning(f"{field} {value!r} is not valid. Removed.")
+
+
 def _remove_unused_extensions(item: Item, logger) -> None:
     """Remove the STAC extensions declared by the DPR processors without any of their fields."""
     item_dict = item.to_dict(include_self_link=False, transform_hrefs=False)
@@ -228,6 +268,7 @@ def fix_dpr_item(item: Item, logger) -> None:
         item.properties["providers"] = valid_providers
     _fix_classification_classes(item, logger)
     _fix_projection_shape(item, logger)
+    _fix_satellite_fields(item, logger)
     _remove_unused_extensions(item, logger)
 
 

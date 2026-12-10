@@ -19,6 +19,7 @@ should be fixed in the future, and this module should be removed.
 """
 
 import logging
+from math import isclose
 from typing import Any
 
 import antimeridian
@@ -59,6 +60,45 @@ def _get_logger():
         return get_run_logger()
     except MissingContextError:
         return logging.getLogger(__name__)
+
+
+# Same tolerance as the catalog, which rejects the rings whose shoelace signed area is close to zero
+RING_AREA_ZERO_TOLERANCE = 1e-12
+
+
+def ring_signed_area(ring: list) -> float:
+    """Return the shoelace signed area (twice the area) of a GeoJSON ring, computed as the catalog does."""
+    return sum(ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1] for i in range(len(ring) - 1))
+
+
+def is_degenerate_ring(ring: list) -> bool:
+    """Return whether the catalog rejects the GeoJSON ring because its area is zero."""
+    return isclose(ring_signed_area(ring), 0.0, abs_tol=RING_AREA_ZERO_TOLERANCE)
+
+
+def drop_degenerate_polygons(geometry: dict[str, Any]) -> dict[str, Any]:
+    """Remove the parts of a GeoJSON MultiPolygon, and the holes, that the catalog rejects because their area is zero.
+
+    Shapely may keep such parts as valid (e.g. a 1e-28 sliver left by a footprint split). The geometry is returned
+    unchanged if none of its exterior rings has a positive area: there is no footprint left to publish.
+    """
+    if geometry.get("type") == "Polygon":
+        polygons = [geometry["coordinates"]]
+    elif geometry.get("type") == "MultiPolygon":
+        polygons = geometry["coordinates"]
+    else:
+        return geometry
+    kept = [
+        [polygon[0], *[hole for hole in polygon[1:] if not is_degenerate_ring(hole)]]
+        for polygon in polygons
+        if polygon and not is_degenerate_ring(polygon[0])
+    ]
+    if not kept or sum(map(len, kept)) == sum(map(len, polygons)):
+        return geometry
+    _get_logger().warning(f"Removing the polygons and holes of zero area from the footprint: {geometry}")
+    if len(kept) == 1:
+        return {"type": "Polygon", "coordinates": kept[0]}
+    return {"type": "MultiPolygon", "coordinates": kept}
 
 
 # Map Shapely types to Pydantic GeoJSON types
@@ -257,13 +297,13 @@ def repair_and_orient_geojson_geometry(geometry: dict[str, Any]) -> dict[str, An
     if isinstance(shapely_geometry, Polygon):
         # RFC7946 expects exterior rings CCW and interior rings CW.
         logger.info("Orienting polygon rings to RFC7946 standard.")
-        return mapping(orient(shapely_geometry, sign=1.0))
+        return drop_degenerate_polygons(mapping(orient(shapely_geometry, sign=1.0)))
 
     if isinstance(shapely_geometry, MultiPolygon):
         # Apply the same ring orientation rule to each polygon component independently.
         normalized = MultiPolygon([orient(polygon, sign=1.0) for polygon in shapely_geometry.geoms])
         logger.info("Orienting multipolygon rings to RFC7946 standard.")
-        return mapping(normalized)
+        return drop_degenerate_polygons(mapping(normalized))
 
     # If make_valid returns another valid geometry type, keep it unchanged.
     return mapping(shapely_geometry)
