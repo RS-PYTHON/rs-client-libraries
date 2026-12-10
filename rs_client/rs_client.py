@@ -29,7 +29,7 @@ from rs_common.utils import AuthInfo
 APIKEY_HEADER = "x-api-key"
 
 # Default timeout in seconds
-TIMEOUT = 30
+TIMEOUT = 120
 
 # API Key Manager URL used to get an API Key information.
 # Works only in cluster mode. This endpoint is not exposed outside the cluster.
@@ -58,7 +58,7 @@ class RsClient:  # pylint: disable=too-many-instance-attributes
         local_mode (bool): Indicates whether the client is running in local mode.
         apikey_headers (dict): API key headers for HTTP requests.
         http_session (requests.Session): HTTP session for handling requests.
-        timeout (Timeout): timeout in seconds when contacting API key manager. Default to 30s.
+        timeout (Timeout): timeout in seconds when contacting API key manager. Default to 120s.
     """
 
     def __init__(  # pylint: disable=too-many-branches, too-many-arguments, too-many-positional-arguments
