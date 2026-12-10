@@ -99,6 +99,7 @@ class CatalogPublishError(RuntimeError):
 # The schema of these extensions requires at least one of their fields.
 DPR_EXTENSION_FIELD_PREFIXES = {
     "classification": "classification:",
+    "eo": "eo:",
     "projection": "proj:",
     "scientific": "sci:",
     "view": "view:",
