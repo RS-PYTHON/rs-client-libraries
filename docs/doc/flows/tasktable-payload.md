@@ -171,10 +171,12 @@ For each ADF of each unit, the flow tries its `alternatives` in their `order`:
    [Customise the DPR processing](../advanced/customise-dpr-flow.md#auxiliary-files)),
 3. it searches the files in the source (AUXIP, catalog, PRIP, CDSE...) and stages the new ones in the catalog, with
    the `stage-aux-cql2` flow, within `timeout_seconds`,
-4. if at least one file is found, it stops, otherwise it tries the next alternative.
+4. if at least one file is found, it stops, otherwise it tries the next alternative. If the search or the staging
+   fails (e.g. the source rejects the request), it logs a warning and tries the next alternative too.
 
-If no alternative returns a file, the flow fails for a mandatory ADF, and only logs a warning for an ADF whose
-`mandatory` flag is `false`, which is then not given to the processor.
+If no alternative returns a file, the flow fails with the error of the first failed alternative if any. Otherwise it
+fails for a mandatory ADF, and only logs a warning for an ADF whose `mandatory` flag is `false`, which is then not
+given to the processor.
 
 When the `io` entry of an ADF has `"folder_multiplicity": "one_per_input"`, the ADF is searched and staged once per
 input product it refers to: the `{<input>.<property>}` parameters of the query (e.g. `{slcs.start_datetime}`,

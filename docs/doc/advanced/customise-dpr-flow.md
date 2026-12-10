@@ -98,7 +98,9 @@ to search the files (`source`) and in which catalog collection to stage them:
   and are not staged again. With `earthdatahub`, the files are searched in the
   [EarthDataHub](https://earthdatahub.destine.eu/) and are not staged: the processor reads them from there, e.g. the
   Copernicus DEM (`DEM` ADF of the S1 ARD and S3 OLCI L1 task tables), and `collection_name` is not used,
-- `product_type` can be `*` for all the other product types,
+- `product_type` can be `*` for all the other product types, except a `*` mapped to the `earthdatahub` source: it is
+  only used for the ADFs searched without product type (e.g. the Copernicus DEM, searched by item ID), as the
+  EarthDataHub rejects the other searches. So with it, all the product types of the task table must be mapped,
 - if a product type is not mapped and there is no `*`, the collection `<satellite>-aux-<product_type>` is used with
   the `auxip` source,
 - `selected_assets` (optional) stages only some assets of the items,

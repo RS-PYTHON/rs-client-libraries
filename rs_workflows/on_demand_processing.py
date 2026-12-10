@@ -101,7 +101,9 @@ def select_aux_collection_and_source(
     The selection logic mirrors the previous inline implementation used by
     ``process_input_adfs``:
     - prefer the collection explicitly mapped to the requested ``product_type``
-    - otherwise fall back to the wildcard mapping (``*``) when present
+    - otherwise fall back to the wildcard mapping (``*``) when present, except a wildcard mapping to the
+      EarthDataHub for a named product type: the EarthDataHub is only searched by item ID (e.g. the Copernicus
+      DEM, searched without product type) and rejects the CQL2 filters of the other ADFS queries
     - otherwise derive the default convention-based collection name from the
       satellite and product type
 
@@ -119,7 +121,7 @@ def select_aux_collection_and_source(
             (
                 (p.collection_name, p.source, p.selected_assets)
                 for p in dpr_input.auxiliary_product_to_collection_identifier
-                if p.product_type == "*"
+                if p.product_type == "*" and (product_type == "*" or p.source != AuxiliarySource.EARTHDATAHUB)
             ),
             (
                 default_aux_collection,
@@ -335,7 +337,9 @@ async def process_input_adfs(
     Stage the ADFS inputs described in the task table for one processing unit input.
 
     The task iterates through the ordered alternatives defined for a given ADFS
-    input and stops at the first alternative that produces staged items.
+    input and stops at the first alternative that produces staged items. An
+    alternative that fails is skipped: its error is raised only if no other
+    alternative produces staged items.
 
     For each alternative, the task:
     - builds the final AUX CQL2 request from the task table definition
@@ -356,23 +360,41 @@ async def process_input_adfs(
         RuntimeError:
             If no alternative returns staged data for a mandatory ADFS, or if the task table content
             cannot be read as expected.
+        Exception:
+            The error of the first failed alternative, if no other alternative returns staged data.
     """
     logger = get_logger()
     logger.info(f"🚧 Starting processing input ADFS for {input_adfs}")
     try:
+        # The error of the first failed alternative, raised if no other alternative returns staged data
+        first_error: Exception | None = None
         # For each "alternative" ( get it following the "order" )
         for alternative in input_adfs.get("alternatives", []):
-            result = await _stage_input_adfs_alternative(
-                alternative,
-                input_adfs,
-                dpr_input,
-                task_table,
-                specific_input_product,
-                staging_retries,
-                staging_retry_delay,
-            )
+            try:
+                result = await _stage_input_adfs_alternative(
+                    alternative,
+                    input_adfs,
+                    dpr_input,
+                    task_table,
+                    specific_input_product,
+                    staging_retries,
+                    staging_retry_delay,
+                )
+            except KeyError:
+                raise
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                # Try the next alternative: e.g. the search of one product type fails, the next one is found
+                logger.warning(
+                    f"⚠️ Alternative {alternative.get('order')} of the adfs input {input_adfs['name']} failed, "
+                    f"trying the next one: {error}",
+                )
+                first_error = first_error or error
+                continue
             if result is not None:
                 return result
+
+        if first_error is not None:
+            raise first_error
 
         if not input_adfs.get("mandatory", True):
             logger.warning(f"⚠️ Searching for optional adfs input {input_adfs['name']} did not return any result")
