@@ -1207,9 +1207,11 @@ def test_remove_credentials_from_zarr_metadata_on_s3(mocked_s3):
 
 
 def test_get_stac_extensions():
-    """The extensions of the processor are kept once, with the right URL of the EOPF extension."""
+    """The extensions of the processor are kept once, with the published URL of the EOPF extension."""
     feature = {
         "stac_extensions": [
+            "https://stac-extensions.github.io/eopf/v1.0.0/schema.json",
+            "https://cs-si.github.io/eopf-stac-extension/v1.0.0/schema.json",
             "https://stac-extensions.github.io/eopf/v1.2.0/schema.json",
             "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
             "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
@@ -1221,6 +1223,31 @@ def test_get_stac_extensions():
         "https://stac-extensions.github.io/sar/v1.2.0/schema.json",
     ]
     assert not get_stac_extensions({})
+
+
+def test_get_stac_extensions_acquisition_station():
+    """The Satellite extension defines sat:acquisition_station since v1.2.0: it's upgraded, or added if missing."""
+    feature = {
+        "properties": {"sat:acquisition_station": "KSE"},
+        "stac_extensions": [
+            "https://stac-extensions.github.io/eo/v1.1.0/schema.json",
+            "https://stac-extensions.github.io/sat/v1.1.0/schema.json",
+            "https://stac-extensions.github.io/processing/v1.1.0/schema.json",
+        ],
+    }
+    assert get_stac_extensions(feature) == [
+        "https://stac-extensions.github.io/eo/v1.1.0/schema.json",
+        "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+        "https://stac-extensions.github.io/processing/v1.1.0/schema.json",
+    ]
+    feature["stac_extensions"] = ["https://stac-extensions.github.io/eo/v1.1.0/schema.json"]
+    assert get_stac_extensions(feature) == [
+        "https://stac-extensions.github.io/eo/v1.1.0/schema.json",
+        "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+    ]
+    # Without the field, the version of the processor is kept
+    feature = {"stac_extensions": ["https://stac-extensions.github.io/sat/v1.1.0/schema.json"]}
+    assert get_stac_extensions(feature) == ["https://stac-extensions.github.io/sat/v1.1.0/schema.json"]
 
 
 def test_build_sub_product_assets():
