@@ -128,8 +128,8 @@ class StorageConfig:  # pylint: disable=too-many-instance-attributes
                 )
             return
         options = conf["storage_options"]
-        # The other options (e.g. retry_config) depend on the library used by the processor to access the
-        # object storage: they are passed as they are in the payload
+        # The other options (e.g. config_kwargs) are the fsspec (s3fs) options of the processor, also translated to
+        # obstore by the CPM: they are passed as they are in the payload
         other_options = {key: value for key, value in options.items() if key not in OBS_CONNECTION_OPTIONS}
         try:
             storage_options = StorageOptions(

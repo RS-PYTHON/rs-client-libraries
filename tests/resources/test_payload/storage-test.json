@@ -50,10 +50,10 @@
                 "secret": "${S3_SECRETKEY}",
                 "endpoint_url": "${S3_ENDPOINT}",
                 "region_name": "${S3_REGION}",
-                "retry_config": {
-                    "max_retries": 5,
-                    "retry_timeout": 60,
-                    "backoff": {"init_backoff": 0.1, "max_backoff": 15, "base": 2}
+                "config_kwargs": {
+                    "connect_timeout": 30,
+                    "read_timeout": 120,
+                    "retries": {"mode": "standard", "total_max_attempts": 5}
                 }
             }
         },
