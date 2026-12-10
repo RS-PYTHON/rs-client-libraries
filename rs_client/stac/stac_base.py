@@ -20,7 +20,7 @@ from functools import lru_cache, wraps
 from typing import Any, cast
 
 import requests
-from pystac import Collection, Item, ItemCollection, STACError
+from pystac import Collection, Item, ItemCollection
 from pystac_client import Client
 from pystac_client.collection_client import CollectionClient
 from pystac_client.exceptions import APIError
@@ -261,20 +261,7 @@ class StacBase(RsClient):
         if items_ids:
             self.logger.debug(f"🔍 Retrieving specific items from collection '{collection_id}'.")
 
-            # Fetch the items one by one from the collection /items/{item_id} endpoint. Don't call
-            # collection.get_items(*items_ids): it searches /search?collections=<collection.id>, but the catalog
-            # collection.id has no owner, so the catalog would search the collection of the API key user instead
-            # of the requested owner.
-            def iter_items():
-                for item_id in items_ids:
-                    try:
-                        item = collection.get_item(item_id)
-                        if item:
-                            yield item
-                    except (APIError, requests.HTTPError, STACError, ValueError, TypeError) as exc:
-                        self.logger.warning("Failed to retrieve item '%s': %s", item_id, exc)
-
-            return iter_items()
+            return collection.get_items(*items_ids)
 
         # Retrieve all items
         self.logger.info(f"Retrieving all items from collection '{collection_id}'.")

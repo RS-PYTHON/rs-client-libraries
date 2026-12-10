@@ -29,7 +29,12 @@ from rs_client.rs_client import RsClient
 from rs_client.stac.catalog_client import CatalogClient, is_derived_from
 from tests.common import json_landing_page
 
-from .conftest import MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, RSPY_UAC_CHECK_URL
+from .conftest import (
+    MOCKED_RSPY_WEBSITE,
+    RS_SERVER_API_KEY,
+    RSPY_UAC_CHECK_URL,
+    collection_response,
+)
 
 OWNER_ID = "OWNER_ID"
 
@@ -106,44 +111,39 @@ def test_get_items_catalog_client(
     assert items
 
 
-def test_get_items_by_ids_of_another_owner(
-    mocked_stac_catalog_get_collection,  # pylint: disable=unused-argument
-):
+def test_get_items_by_ids_of_another_owner():
     """
     Get items by IDs from the collection of another owner than the API key user (e.g. 'copernicus').
-    The items must be read from the collection /items endpoint, that contains the owner. A /search request
-    would contain only the collection identifier returned by the catalog, without the owner, so the catalog
-    would search the collection of the API key user.
+    The catalog returns the collection id prefixed by its owner, so the /search request made by pystac-client
+    targets the right collection.
     """
-    catalog: CatalogClient = RsClient(MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, OWNER_ID).get_catalog_client()
+    catalog_id = "toto_S1_L1"
+    responses.get(
+        url=f"{MOCKED_RSPY_WEBSITE}/catalog/",
+        json=json_landing_page(MOCKED_RSPY_WEBSITE, "toto:S1_L1", conforms_to=True),
+        status=200,
+    )
+    responses.get(
+        url=f"{MOCKED_RSPY_WEBSITE}/catalog/collections/toto:S1_L1",
+        json=collection_response("S1_L1") | {"id": catalog_id},
+        status=200,
+    )
     item = Item(
         id="item1",
         geometry=None,
         bbox=None,
         datetime=datetime(2026, 1, 1),
         properties={},
-        collection="S1_L1",
+        collection=catalog_id,
     )
     responses.get(
-        url=f"{MOCKED_RSPY_WEBSITE}/catalog/collections/toto:S1_L1/items/item1",
-        json=item.to_dict(),
+        url=f"{MOCKED_RSPY_WEBSITE}/catalog/search?ids=item1&collections={catalog_id}",
+        json={"type": "FeatureCollection", "features": [item.to_dict()]},
         status=200,
     )
-    # An item that can't be read is skipped, with a warning
-    responses.get(
-        url=f"{MOCKED_RSPY_WEBSITE}/catalog/collections/toto:S1_L1/items/item2",
-        json={"code": "InternalServerError", "description": "Internal server error"},
-        status=500,
-    )
-    # What the catalog returns to a search without the collection owner
-    responses.get(
-        url=f"{MOCKED_RSPY_WEBSITE}/catalog/search",
-        json={"code": "NotFound", "description": "Collection S1_L1 not found."},
-        status=404,
-    )
 
-    # The mocked collection belongs to 'toto', not to the default owner of the client
-    items = list(catalog.get_items("S1_L1", ["item1", "item2"], owner_id="toto"))
+    catalog: CatalogClient = RsClient(MOCKED_RSPY_WEBSITE, RS_SERVER_API_KEY, OWNER_ID).get_catalog_client()
+    items = list(catalog.get_items("S1_L1", ["item1"], owner_id="toto"))
     assert [i.id for i in items] == ["item1"]
 
 

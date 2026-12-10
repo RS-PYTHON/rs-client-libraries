@@ -256,7 +256,8 @@ def _patch_last_steps(mocker, item):
 def _session_item(properties):
     item = MagicMock()
     item.properties = properties
-    item.collection_id = "s0x-other-session"
+    item.properties.setdefault("owner", "toto")
+    item.collection_id = "toto_s0x-other-session"
     return item
 
 
