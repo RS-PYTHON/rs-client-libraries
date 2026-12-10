@@ -9,7 +9,7 @@ payload is built. The parameters of `process-generic` are described in
 ## Task table
 
 A [task table](https://cpm.pages.eopf.copernicus.eu/eopf-cpm/main/processor-orchestration-guide/tasktables.html) is
-delivered with each DPR processor by the [EOPF](https://eopf.copernicus.eu/) project. It describes the processing
+delivered with each DPR processor by the [EOPF](https://eof.esa.int/eopf/) project. It describes the processing
 units of the processor, their inputs and outputs, the rules to select their auxiliary data files (ADFs), and the
 pipelines that chain the units. The task tables of the processors integrated in RS-Python are in the
 [config](https://github.com/RS-PYTHON/rs-dpr-service/tree/develop/config) folder of rs-dpr-service. The flows get
