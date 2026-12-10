@@ -37,6 +37,7 @@ from rs_workflows import (
 )
 from rs_workflows.flow_utils import (
     AuxiliaryProductMapping,
+    AuxiliarySource,
     DprProcessedItemMetadata,
     DprProcessIn,
     FlowEnvArgs,
@@ -694,6 +695,79 @@ async def test_process_input_adfs_without_result(mocker, mandatory):
             await on_demand_processing.process_input_adfs.fn(input_adfs, MagicMock(), {})
     else:
         assert await on_demand_processing.process_input_adfs.fn(input_adfs, MagicMock(), {}) is None
+
+
+async def test_process_input_adfs_skips_failed_alternative(mocker):
+    """A failed alternative is skipped: the next one is tried, and its staged data is returned."""
+    logger = mocker.patch("rs_workflows.on_demand_processing.get_logger", return_value=MagicMock()).return_value
+    staged = ("ORBIT", "folder", (True, ItemCollection([])))
+    stage = mocker.patch.object(
+        on_demand_processing,
+        "_stage_input_adfs_alternative",
+        new=AsyncMock(side_effect=[None, RuntimeError("search rejected"), staged]),
+    )
+    input_adfs = {"name": "ORBIT", "mandatory": False, "alternatives": [{"order": 1}, {"order": 2}, {"order": 3}]}
+
+    assert await on_demand_processing.process_input_adfs.fn(input_adfs, MagicMock(), {}) == staged
+    assert stage.await_count == 3
+    assert "Alternative 2 of the adfs input ORBIT failed" in logger.warning.call_args[0][0]
+
+
+@pytest.mark.parametrize("mandatory", [False, True])
+async def test_process_input_adfs_raises_first_error(mocker, mandatory):
+    """When no alternative returns staged data, the error of the first failed alternative is raised."""
+    mocker.patch("rs_workflows.on_demand_processing.get_logger", return_value=MagicMock())
+    mocker.patch.object(
+        on_demand_processing,
+        "_stage_input_adfs_alternative",
+        new=AsyncMock(side_effect=[RuntimeError("first error"), None, ValueError("second error")]),
+    )
+    input_adfs = {"name": "ORBIT", "mandatory": mandatory, "alternatives": [{"order": 1}, {"order": 2}, {"order": 3}]}
+
+    with pytest.raises(RuntimeError, match="first error"):
+        await on_demand_processing.process_input_adfs.fn(input_adfs, MagicMock(), {})
+
+
+@pytest.mark.parametrize(
+    "product_type, expected",
+    [
+        # A mapped product type uses its mapping
+        ("AUX_POEORB", ("s1-aux_poeorb", AuxiliarySource.AUXIP)),
+        # An ADFS searched without product type (the DEM by item ID) uses the wildcard mapping to the EarthDataHub
+        ("*", ("copernicus-dem", AuxiliarySource.EARTHDATAHUB)),
+        # A named product type is not searched in the EarthDataHub: the default collection is used
+        ("AUX_MOEORB", ("sentinel-1c-aux-AUX_MOEORB", AuxiliarySource.AUXIP)),
+    ],
+)
+def test_select_aux_collection_and_source_earthdatahub_wildcard(product_type, expected):
+    """The wildcard mapping to the EarthDataHub is only used for the ADFS searched without product type."""
+    dpr_input = MagicMock(
+        satellite="sentinel-1c",
+        auxiliary_product_to_collection_identifier=[
+            AuxiliaryProductMapping(product_type="AUX_POEORB", collection_name="s1-aux_poeorb"),
+            AuxiliaryProductMapping(
+                product_type="*",
+                collection_name="copernicus-dem",
+                source=AuxiliarySource.EARTHDATAHUB,
+            ),
+        ],
+    )
+    assert on_demand_processing.select_aux_collection_and_source(dpr_input, product_type) == (*expected, None)
+
+
+def test_select_aux_collection_and_source_wildcard():
+    """A wildcard mapping to another source is used for all the product types that are not mapped."""
+    dpr_input = MagicMock(
+        satellite="sentinel-3a",
+        auxiliary_product_to_collection_identifier=[
+            AuxiliaryProductMapping(product_type="*", collection_name="s03-aux"),
+        ],
+    )
+    assert on_demand_processing.select_aux_collection_and_source(dpr_input, "AX___FRO_AX") == (
+        "s03-aux",
+        AuxiliarySource.AUXIP,
+        None,
+    )
 
 
 @pytest.mark.parametrize("parameter", ["product_type", "satellite", "start_datetime"])
