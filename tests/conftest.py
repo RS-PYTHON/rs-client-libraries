@@ -77,10 +77,10 @@ AWS_SESSION_TOKEN = "testing"
 MOCKED_BUCKET = "test-bucket"
 STORAGE_CONFIG = "processing-storage-configuration"
 # Options of the object storage, passed as they are to the processors
-RETRY_CONFIG = {
-    "max_retries": 5,
-    "retry_timeout": 60,
-    "backoff": {"init_backoff": 0.1, "max_backoff": 15, "base": 2},
+CONFIG_KWARGS = {
+    "connect_timeout": 30,
+    "read_timeout": 120,
+    "retries": {"mode": "standard", "total_max_attempts": 5},
 }
 
 RSPY_UAC_CHECK_URL = "https://www.rspy-uac-manager.com"
@@ -1145,7 +1145,7 @@ def _mock_store_params():
             key=SecretStr("key"),
             secret=SecretStr("secret"),  # nosec B106: test-only fake secret
             client_kwargs={"endpoint_url": SecretStr("http://localhost"), "region_name": SecretStr("test")},
-            retry_config=RETRY_CONFIG,
+            config_kwargs=CONFIG_KWARGS,
         ),
     )
 

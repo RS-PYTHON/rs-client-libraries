@@ -70,7 +70,7 @@ from rs_workflows.payload_template import (
 )
 from rs_workflows.storage_configuration import StorageConfig
 from rs_workflows.utils.utils import adf_product_root
-from tests.conftest import RETRY_CONFIG
+from tests.conftest import CONFIG_KWARGS
 
 
 # build_workflow_step
@@ -897,7 +897,7 @@ def test_build_input_products_success(sample_unit, mock_store_params, mocker):
     assert isinstance(reader_params, StoreParams)
     assert reader_params.storage_options is not None
     assert reader_params.storage_options.name == "s3"
-    assert reader_params.storage_options.retry_config == RETRY_CONFIG
+    assert reader_params.storage_options.config_kwargs == CONFIG_KWARGS
 
 
 def test_build_input_products_success_multiple_inputs_regex(sample_unit, mock_store_params, mocker):
@@ -1105,7 +1105,7 @@ def test_build_adfs_single_folder(mock_store_params):
     adf_params = result[0].adf_params
     assert isinstance(adf_params, StoreParams)
     assert adf_params.storage_options is not None
-    assert adf_params.storage_options.retry_config == RETRY_CONFIG
+    assert adf_params.storage_options.config_kwargs == CONFIG_KWARGS
 
 
 @pytest.mark.parametrize(
@@ -1345,7 +1345,7 @@ def test_build_output_products_specific_storage(
 
     assert outputs[0].dump()["writer_params"]["mode"] == (writer_mode or "w")
     assert outputs[1].dump()["writer_params"]["mode"] == "w"
-    assert outputs[0].dump()["writer_params"]["storage_options"]["retry_config"] == RETRY_CONFIG
+    assert outputs[0].dump()["writer_params"]["storage_options"]["config_kwargs"] == CONFIG_KWARGS
     assert not hasattr(mock_store_params, "mode")
 
     mock_storage.get_storage_for_specific_product.assert_called_with("output2")  # last call

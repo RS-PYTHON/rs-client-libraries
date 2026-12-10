@@ -142,7 +142,7 @@ class StorageOptions(BasePayloadModel):
     key: SecretStr
     secret: SecretStr
     client_kwargs: dict[str, SecretStr]
-    # Other options (e.g. retry_config) are extra fields, from the storage configuration
+    # Other options (e.g. config_kwargs) are extra fields, from the storage configuration
 
 
 class StoreParams(BasePayloadModel):
