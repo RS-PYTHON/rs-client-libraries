@@ -14,6 +14,7 @@
 
 """DPR flow implementation"""
 
+import asyncio
 import datetime
 import os
 import re
@@ -27,7 +28,8 @@ from datetime import timedelta
 from os import path as osp
 from pathlib import Path
 from typing import cast
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+from uuid import UUID
 
 import anyio
 from prefect import task
@@ -393,7 +395,7 @@ def create_stac_item(
     return item
 
 
-def clean_paths(paths: list[str], logger) -> None:
+def clean_paths(paths: list[str], logger, *, remove_empty_parents: bool = True) -> None:
     """Delete directories listed in paths, logging outcomes.
 
     The paths are in the folder of the run on the shared disk (<absolute path>/<job identifier>/<name>): this folder is
@@ -402,6 +404,7 @@ def clean_paths(paths: list[str], logger) -> None:
     Args:
         paths: List of filesystem paths to remove.
         logger: Prefect logger for informational messages.
+        remove_empty_parents: Also remove empty immediate parent directories.
     """
     logger.info(f"Cleaning up temporary paths: {paths}")
     run_folders = []
@@ -413,7 +416,7 @@ def clean_paths(paths: list[str], logger) -> None:
             if osp.isdir(path):
                 shutil.rmtree(path)
                 logger.info(f"Autoclean: removed directory {path}")
-                if (run_folder := osp.dirname(osp.normpath(path))) not in run_folders:
+                if remove_empty_parents and (run_folder := osp.dirname(osp.normpath(path))) not in run_folders:
                     run_folders.append(run_folder)
             else:
                 logger.warning(f"Autoclean: expected directory but found file {path}, skipping.")
@@ -426,6 +429,69 @@ def clean_paths(paths: list[str], logger) -> None:
         except OSError:
             # Not empty, e.g. intermediate products of the run without autoclean
             pass
+
+
+def owned_temporary_paths(payload: PayloadSchema, logger) -> list[str]:
+    """Return only temporary directories identified as belonging to this processing attempt."""
+    job_id = payload.temporary_job_id
+    attempt_id = payload.temporary_attempt_id
+    paths = list(payload.autoclean_workflow_temporary_paths)
+    general = payload.general_configuration
+    if general and general.autoclean_temporary_folder and general.temporary__folder:
+        parsed = urlparse(general.temporary__folder)
+        if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
+            paths.append(unquote(parsed.path))
+        elif not parsed.scheme:
+            paths.append(general.temporary__folder)
+        else:
+            logger.warning("Autoclean skipped unrecognized temporary path %r", general.temporary__folder)
+
+    owned = []
+    for path in dict.fromkeys(paths):
+        candidate = Path(path)
+        if (
+            not isinstance(job_id, UUID)
+            or not isinstance(attempt_id, UUID)
+            or not candidate.is_absolute()
+            or ".." in candidate.parts
+            or candidate.name != str(attempt_id)
+            or candidate.parent.name not in ("temporary", "workflow-temporary")
+            or candidate.parent.parent.name != str(job_id)
+            or candidate.is_symlink()
+            or candidate.parent.is_symlink()
+            or candidate.parent.parent.is_symlink()
+        ):
+            logger.error("Autoclean refused unowned temporary path %r", path)
+            continue
+        owned.append(path)
+    return owned
+
+
+def clean_owned_temporary_paths(payload: PayloadSchema, logger, *, cpm_only: bool = False) -> None:
+    """Remove owned attempt directories without following symlinks in their run directories."""
+    if not shutil.rmtree.avoids_symlink_attacks or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        logger.error("Autoclean unavailable: safe directory-relative deletion is not supported.")
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for path in owned_temporary_paths(payload, logger):
+        candidate = Path(path)
+        if cpm_only and candidate.parent.name != "temporary":
+            continue
+        try:
+            job_fd = os.open(candidate.parent.parent, flags)
+            try:
+                parent_fd = os.open(candidate.parent.name, flags, dir_fd=job_fd)
+                try:
+                    shutil.rmtree(candidate.name, dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+            finally:
+                os.close(job_fd)
+            logger.info("Autoclean removed temporary directory %s", path)
+        except FileNotFoundError:
+            logger.info("Autoclean temporary directory already absent: %s", path)
+        except OSError as exc:
+            logger.error("Autoclean failed for temporary directory %s: %s", path, exc)
 
 
 @task(name="Update eopf assets")
@@ -721,15 +787,6 @@ async def run_processor(
         # Update the original output_products list with the kept products
         payload.io.output_products[:] = kept_products
 
-        # Temporary folder of the run, that CPM doesn't delete (see run_temporary_folder in payload_generator)
-        general_configuration = payload.general_configuration
-        if (
-            general_configuration
-            and general_configuration.autoclean_temporary_folder
-            and general_configuration.temporary__folder
-        ):
-            paths_to_delete.append(general_configuration.temporary__folder)
-
         record_performance_indicators(  # type: ignore
             start_date=datetime.datetime.now(),
             status="OK",
@@ -749,13 +806,23 @@ async def run_processor(
             f"{s3_payload_dir!r} from s3_payload_run {s3_payload_run!r}",
         )
         logger.info(f"Triggering DPR processor {processor!r}")
-        job_status = dpr_client.run_process(
-            process=processor,
-            cluster_info=cluster_info,
-            s3_config_dir=s3_payload_dir,
-            payload_subpath=s3_payload_filename,
-            s3_report_dir=s3_payload_dir,
-        )
+
+        def clean_after_error() -> None:
+            logger.warning("Cleaning temporary paths after a DPR error; Dask tasks may still be running.")
+            clean_owned_temporary_paths(payload, logger)
+
+        try:
+            job_status = dpr_client.run_process(
+                process=processor,
+                cluster_info=cluster_info,
+                s3_config_dir=s3_payload_dir,
+                payload_subpath=s3_payload_filename,
+                s3_report_dir=s3_payload_dir,
+            )
+        except (Exception, asyncio.CancelledError):
+            clean_after_error()
+            raise
+        completed = False
         try:
             dpr_client.wait_for_job(
                 job_status,
@@ -763,6 +830,10 @@ async def run_processor(
                 f"{processor!r} processor",
                 process_id=processor,
             )
+            completed = True
+        except (Exception, asyncio.CancelledError):
+            clean_after_error()
+            raise
         finally:
             logger.info(f"Processor execution time: {str(timedelta(seconds=time.time() - start_time))}")
             if is_local_path:
@@ -802,7 +873,9 @@ async def run_processor(
             # in the current flow environment (prefect worker) for this to work ! So, the shared_disk has to be
             # mounted in both dask worker environment (where the processor runs) and in the prefect worker
             # environment (where this flow runs)
-            clean_paths(paths_to_delete, logger)
+            if completed:
+                clean_paths(paths_to_delete, logger, remove_empty_parents=False)
+                clean_owned_temporary_paths(payload, logger, cpm_only=True)
 
         items_metadata = update_eopf_assets(flow_env, input_products, payload, processor)
         eopf_stac_items = [asset.stac_item for asset in items_metadata]

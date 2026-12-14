@@ -14,23 +14,26 @@
 
 """Test rs-client-libraries dpr functions"""
 
+import asyncio
 import getpass
 import re
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 import responses
 import yaml
+from prefect import flow
 from starlette import status
 
 import rs_workflows.utils.dpr as dpr_module
 from rs_client.ogcapi.dpr_client import ClusterInfo, DprClient, DprProcessor
 from rs_client.rs_client import RsClient
-from rs_workflows.dpr_flow import run_processor
-from rs_workflows.payload_template import GeneralConfiguration
+from rs_workflows.dpr_flow import clean_owned_temporary_paths, run_processor
+from rs_workflows.flow_utils import FlowEnvArgs
+from rs_workflows.payload_template import GeneralConfiguration, IOConfig, PayloadSchema
 from tests.conftest import MOCKED_RSPY_WEBSITE
 
 RS_SERVER_API_KEY = "RS_SERVER_API_KEY"
@@ -283,7 +286,7 @@ async def test_run_processor_reads_processor_logs(mocker, tmp_path, is_local_pat
 
             mock_download_dir.side_effect = download_reports
 
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io.output_products = []
 
     await run_processor.fn(
@@ -334,7 +337,7 @@ async def test_paths_to_delete_contains_autoclean_paths(mocker):
         autoclean=False,
     )
 
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io = mocker.Mock()
     payload.io.output_products = [prod_autoclean, prod_no_autoclean]
 
@@ -367,7 +370,7 @@ async def test_paths_to_delete_deduplicates_same_path(mocker):
     prod_1 = _make_mock_product(mocker, prod_id="p1", path=shared_path, final_product=True, autoclean=True)
     prod_2 = _make_mock_product(mocker, prod_id="p2", path=shared_path, final_product=False, autoclean=True)
 
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io = mocker.Mock()
     payload.io.output_products = [prod_1, prod_2]
 
@@ -396,7 +399,7 @@ async def test_paths_to_delete_empty_when_no_autoclean(mocker):
 
     prod = _make_mock_product(mocker, prod_id="p1", path="/shared/output/p1", final_product=True, autoclean=False)
 
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io = mocker.Mock()
     payload.io.output_products = [prod]
     payload.general_configuration = GeneralConfiguration(temporary__folder="/shared/tmp")
@@ -440,7 +443,7 @@ async def test_paths_to_delete_independent_of_final_product_flag(mocker):
         autoclean=True,
     )
 
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io = mocker.Mock()
     payload.io.output_products = [prod_final_autoclean, prod_intermediate_autoclean]
 
@@ -883,29 +886,159 @@ async def test_generate_payload_path_unique_per_job(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_paths_to_delete_contains_run_temporary_folder(mocker):
-    """The temporary folder of the run, that CPM doesn't delete, is deleted after the run, even if it failed."""
-    dpr_client = _setup_run_processor_mocks(mocker)
-    mock_clean = mocker.patch("rs_workflows.dpr_flow.clean_paths")
-    dpr_client.wait_for_job.side_effect = RuntimeError("processor failed")
+def _temporary_payload(mocker, tmp_path):
+    """Create this attempt's scratch and CPM paths alongside another attempt and a retained output."""
+    job_id, attempt_id = uuid4(), uuid4()
+    job = tmp_path / "shared disk" / str(job_id)
+    temporary = job / "temporary" / str(attempt_id)
+    scratch = job / "workflow-temporary" / str(attempt_id)
+    other = job / "workflow-temporary" / str(uuid4())
+    output = job / "persistent-output"
+    for path in (temporary, scratch, other, output):
+        path.mkdir(parents=True)
+        (path / "data").write_text("data")
+    payload = mocker.Mock(
+        temporary_job_id=job_id,
+        temporary_attempt_id=attempt_id,
+        autoclean_workflow_temporary_paths=[str(scratch)],
+        general_configuration=GeneralConfiguration(
+            temporary__folder=temporary.as_uri(),
+            autoclean_temporary_folder=True,
+        ),
+    )
+    payload.io.output_products = [
+        _make_mock_product(mocker, prod_id="output", path=str(output), final_product=True, autoclean=True),
+    ]
+    return payload, temporary, scratch, other, output
 
-    payload = mocker.Mock()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("Processing task failed: worker crashed"),
+        RuntimeError("Processing task failed: scheduler-connection-lost"),
+        RuntimeError("DPR job dismissed"),
+        ConnectionError("DPR service connection lost"),
+        TimeoutError("DPR monitoring timed out"),
+        asyncio.CancelledError(),
+    ],
+)
+async def test_dpr_error_cleans_only_owned_temporary_directories(mocker, tmp_path, failure):
+    """Errors, including uncertain connection failures, clean only this attempt, as explicitly requested."""
+    client = _setup_run_processor_mocks(mocker)
+    client.wait_for_job.side_effect = failure
+    payload, temporary, scratch, other, output = _temporary_payload(mocker, tmp_path)
+
+    for _ in range(2):
+        with pytest.raises(type(failure)):
+            await run_processor.fn(mocker.Mock(), "mockup", payload, CLUSTER_INFO, "s3://bucket/payload.yaml", [])
+
+    assert not temporary.exists()
+    assert not scratch.exists()
+    assert (other / "data").exists()
+    assert (output / "data").exists()
+    assert tmp_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_dpr_submission_connection_failure_cleans_owned_directories(mocker, tmp_path):
+    """A request error may happen after submission; cleanup is still attempted with the accepted risk."""
+    client = _setup_run_processor_mocks(mocker)
+    client.run_process.side_effect = ConnectionError("connection lost during submission")
+    payload, temporary, scratch, other, output = _temporary_payload(mocker, tmp_path)
+    with pytest.raises(ConnectionError):
+        await run_processor.fn(mocker.Mock(), "mockup", payload, CLUSTER_INFO, "s3://bucket/payload.yaml", [])
+    assert not temporary.exists() and not scratch.exists()
+    assert (other / "data").exists() and (output / "data").exists()
+
+
+def test_cleanup_rejects_unowned_paths_and_symlinked_parents(mocker, tmp_path):
+    """Root, retained outputs, other attempts, and symlinked run directories are never cleanup targets."""
+    payload, temporary, scratch, other, output = _temporary_payload(mocker, tmp_path)
+    symlink_job = tmp_path / str(uuid4())
+    symlink_job.symlink_to(scratch.parent.parent, target_is_directory=True)
+    payload.autoclean_workflow_temporary_paths += [
+        str(tmp_path),
+        str(output),
+        str(other),
+        str(symlink_job / "workflow-temporary" / str(payload.temporary_attempt_id)),
+    ]
+    logger = mocker.Mock()
+    clean_owned_temporary_paths(payload, logger)
+    assert not temporary.exists() and not scratch.exists()
+    assert (other / "data").exists() and (output / "data").exists()
+    assert symlink_job.is_symlink() and tmp_path.exists()
+    assert logger.error.call_count == 4
+
+
+def test_cleanup_rejects_symlinked_scratch_parent(mocker, tmp_path):
+    """A replaced scratch parent cannot redirect cleanup into another directory."""
+    job_id, attempt_id = uuid4(), uuid4()
+    job = tmp_path / str(job_id)
+    target = tmp_path / "another-run"
+    job.mkdir()
+    (target / str(attempt_id)).mkdir(parents=True)
+    (target / str(attempt_id) / "data").write_text("data")
+    (job / "workflow-temporary").symlink_to(target, target_is_directory=True)
+    payload = mocker.Mock(
+        temporary_job_id=job_id,
+        temporary_attempt_id=attempt_id,
+        autoclean_workflow_temporary_paths=[str(job / "workflow-temporary" / str(attempt_id))],
+        general_configuration=None,
+    )
+    logger = mocker.Mock()
+    clean_owned_temporary_paths(payload, logger)
+    assert (target / str(attempt_id) / "data").exists()
+    logger.error.assert_called_once()
+
+
+def test_cleanup_refuses_unsafe_platform(mocker, tmp_path):
+    """Without symlink-resistant removal support, leave the attempt untouched."""
+    payload, temporary, scratch, other, output = _temporary_payload(mocker, tmp_path)
+    mocker.patch("rs_workflows.dpr_flow.shutil.rmtree.avoids_symlink_attacks", False)
+    logger = mocker.Mock()
+    clean_owned_temporary_paths(payload, logger)
+    assert all((path / "data").exists() for path in (temporary, scratch, other, output))
+    logger.error.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_success_keeps_workflow_temporary_path(mocker, tmp_path):
+    """The existing CPM temporary cleanup still runs after success."""
+    _setup_run_processor_mocks(mocker)
+    payload, temporary, scratch, other, output = _temporary_payload(mocker, tmp_path)
     payload.io.output_products = []
-    payload.general_configuration = GeneralConfiguration(
-        temporary__folder="/shared/tmp/job-id/temporary",
-        autoclean_temporary_folder=True,
+    await run_processor.fn(mocker.Mock(), "mockup", payload, CLUSTER_INFO, "s3://bucket/payload.yaml", [])
+    assert scratch.exists() and not temporary.exists()
+    assert (other / "data").exists() and (output / "data").exists()
+
+
+def test_prefect_task_keeps_private_cleanup_paths(mocker, tmp_path):
+    """Task submission retains cleanup metadata excluded from the processor payload."""
+    client = _setup_run_processor_mocks(mocker)
+    client.wait_for_job.side_effect = RuntimeError("Processing task failed: worker crashed")
+    job_id, attempt_id = uuid4(), uuid4()
+    scratch = tmp_path / str(job_id) / "workflow-temporary" / str(attempt_id)
+    scratch.mkdir(parents=True)
+    payload = PayloadSchema(
+        temporary_job_id=job_id,
+        temporary_attempt_id=attempt_id,
+        autoclean_workflow_temporary_paths=[str(scratch)],
+        io=IOConfig(),
     )
 
-    with pytest.raises(RuntimeError, match="processor failed"):
-        await run_processor.fn(
-            env=mocker.Mock(),
-            processor="s1_ard",
-            payload=payload,
-            cluster_info=CLUSTER_INFO,
-            s3_payload_run="s3://bucket/payload.yaml",
-            input_products=[],
-        )
+    @flow
+    def run():
+        return run_processor.submit(
+            FlowEnvArgs(owner_id="test"),
+            "mockup",
+            payload,
+            CLUSTER_INFO,
+            "s3://bucket/payload.yaml",
+            [],
+        ).result()
 
-    mock_clean.assert_called_once()
-    assert mock_clean.call_args[0][0] == ["/shared/tmp/job-id/temporary"]
+    with pytest.raises(RuntimeError, match="worker crashed"):
+        run()
+    assert not scratch.exists()

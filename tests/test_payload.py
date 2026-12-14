@@ -212,7 +212,11 @@ async def test_whole_payload(
         if step["active"] and "temporary_path" in parameters:
             path = Path(parameters["temporary_path"])
             assert UUID(path.name).version == 4
-            parameters["temporary_path"] = str(path.parent / "00000000-0000-0000-0000-000000000001")
+            parameters["temporary_path"] = re.sub(
+                UUID_PATTERN,
+                "00000000-0000-0000-0000-000000000001",
+                str(path),
+            )
 
     # Write result
     with open(

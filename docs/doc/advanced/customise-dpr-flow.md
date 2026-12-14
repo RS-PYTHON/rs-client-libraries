@@ -313,13 +313,45 @@ delivered with rs-client-libraries (see
       e.g. `config_kwargs` for the timeouts and retries of the requests to the object storage: the EOPF CPM translates
       the timeouts (`connect_timeout`, `read_timeout`) to obstore when the products are written with obstore. An
       option unknown to s3fs (e.g. the obstore `retry_config`) makes the processors fail,
-    - `shared_disk`: a volume shared by the Dask workers, mounted under `absolute_path`; a unique folder is created for
-      each run, and deleted after the run if `autoclean` is `true`. The payload files of the processors are also
-      written on the first shared disk,
+    - `shared_disk`: a volume shared by the Dask workers, mounted under `absolute_path`. Output paths include the
+      processing's `job_identifier`; callers must not reuse it for concurrent processings. After a successful DPR job,
+      the flow attempts to delete output directories with `autoclean: true`. The payload files of the processors are
+      also written on the first shared disk,
     - `local_disk`: a local folder of the Dask workers.
 
 The output products written in the object storage are stored in the bucket given by the
 [bucket configuration](https://github.com/RS-PYTHON/rs-documentation/blob/develop/docs/administration/update-rs-server.md#object-storage-buckets-and-data-lifecycle).
+
+### Shared-disk cleanup limitations
+
+Configured disk-based CPM temporary folders and workflow `temporary_path` parameters use a separate random directory
+per processing attempt, even if a job identifier is reused. When DPR submission or monitoring raises an error,
+including job failure, cancellation, timeout or lost connection, the flow attempts to delete only the temporary
+directories identified by that job and attempt. Workflow temporary paths are eligible only when their shared-disk
+storage has `autoclean: true`; output directories and the shared-disk root are not removed on error.
+Temporary paths must be absolute and accessible at the same location to the Prefect worker and Dask. Cleanup requires
+directory-relative, symlink-resistant removal support; otherwise it logs an error and leaves the paths untouched.
+If `temporary_folder` is unset or points to a non-disk URI, CPM's temporary directory is not managed by this cleanup.
+The worker-local `temporary_folder_local` is not cleaned by the Prefect worker.
+Cleanup starts only when submission or monitoring actually raises: the existing log stream can retry or block without
+raising, delaying cleanup even if the connection is unavailable.
+
+The DPR service reports `Processing task failed:` for **any** exception from the main Dask future's `result()`,
+including cancellation caused by loss of the scheduler connection. The message does not establish that the main task
+or its children stopped. **Cleanup can therefore race with active writers**, including after a lost connection, and
+files may be recreated. A worker crash may be reported under the same prefix; cancelling through the DPR endpoint
+removes the job record without waiting for all writers to stop, so a subsequent 404 is not proof of completion.
+A crashed Prefect worker may not run cleanup; no recovery flow or automation is currently implemented. Operators
+must confirm that all writers have stopped before manually removing remaining temporary data. Never remove the
+shared-disk root, another processing's data, or retained outputs.
+
+The deployment and automation definitions are maintained separately in
+[rs-workflow-deployment](https://github.com/RS-PYTHON/rs-workflow-deployment). Once that safety mechanism and a
+recovery flow exist, deploy the recovery flow to a work pool with the same shared-disk mounts and configure an
+automation for the relevant failed, crashed, and cancelled processing runs. Pass the triggering run's identity to the
+recovery flow and verify it against a durable ownership record and confirmed shutdown of all writers. Account for retries and in-process calls:
+`call_dpr_flow` invokes `dpr_processing.fn` inside a task, so those calls do not necessarily produce a separate
+`process-generic` flow-run event. Do not enable an automation that deletes files based only on a flow event.
 
 ## Call the generic flow from your own flow
 
