@@ -18,7 +18,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from prefect import flow, runtime, task
@@ -101,6 +101,7 @@ class CatalogPublishError(RuntimeError):
 DPR_EXTENSION_FIELD_PREFIXES = {
     "classification": "classification:",
     "eo": "eo:",
+    "processing": "processing:",
     "projection": "proj:",
     "sat": "sat:",
     "scientific": "sci:",
@@ -216,6 +217,71 @@ def _fix_satellite_fields(item: Item, logger) -> None:
             logger.warning(f"{field} {value!r} is not valid. Removed.")
 
 
+PROCESSING_STRING_FIELDS = ("processing:lineage", "processing:level", "processing:facility", "processing:version")
+
+
+def _fix_processing_fields(fields: dict[str, Any], location: str, logger) -> None:
+    """
+    Make the fields of the processing extension compliant to its schema:
+    https://stac-extensions.github.io/processing/v1.2.0/schema.json
+
+    The DPR processors give `processing:expression: "systematic"` (e.g. S3 OLCI L1, from the mappings of eopf-safe),
+    a string instead of an object with a format and an expression: this value is the lineage of the product, so it is
+    moved to `processing:lineage` if this field is not given, else removed.
+
+    Args:
+        fields: Properties of the item, or fields of one of its assets, fixed in place
+        location: Where the fields are, for the logs
+        logger: Logger
+    """
+    if "processing:expression" in fields:
+        expression = fields["processing:expression"]
+        if not (
+            isinstance(expression, dict) and isinstance(expression.get("format"), str) and "expression" in expression
+        ):
+            del fields["processing:expression"]
+            if isinstance(expression, str) and expression and "processing:lineage" not in fields:
+                fields["processing:lineage"] = expression
+                logger.warning(
+                    f"processing:expression {expression!r} of the {location} is not valid. "
+                    "Moved to processing:lineage.",
+                )
+            else:
+                logger.warning(f"processing:expression {expression!r} of the {location} is not valid. Removed.")
+    for field in PROCESSING_STRING_FIELDS:
+        if field in fields and not isinstance(fields[field], str):
+            value = fields.pop(field)
+            logger.warning(f"{field} {value!r} of the {location} is not valid. Removed.")
+    if "processing:software" in fields:
+        software = fields["processing:software"]
+        if not isinstance(software, dict) or not all(
+            isinstance(name, str) and name and isinstance(version, str) for name, version in software.items()
+        ):
+            del fields["processing:software"]
+            logger.warning(f"processing:software {software!r} of the {location} is not valid. Removed.")
+    if "processing:datetime" in fields:
+        _fix_processing_datetime(fields, location, logger)
+
+
+def _fix_processing_datetime(fields: dict[str, Any], location: str, logger) -> None:
+    """Set the `processing:datetime` in UTC with the `Z` suffix required by the processing extension, or remove it."""
+    value = fields["processing:datetime"]
+    if isinstance(value, str) and (value.endswith("Z") or value.endswith("+00:00")) and _is_datetime(value):
+        return
+    if not _is_datetime(value):
+        del fields["processing:datetime"]
+        logger.warning(f"processing:datetime {value!r} of the {location} is not valid. Removed.")
+        return
+    processing_datetime = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    # A datetime without time zone is in UTC, as all the datetimes of the DPR products
+    if processing_datetime.tzinfo is not None:
+        processing_datetime = processing_datetime.astimezone(timezone.utc)
+    fields["processing:datetime"] = processing_datetime.replace(tzinfo=None).isoformat() + "Z"
+    logger.warning(
+        f"processing:datetime {value!r} of the {location} is not in UTC. Set to {fields['processing:datetime']!r}.",
+    )
+
+
 def _remove_unused_extensions(item: Item, logger) -> None:
     """Remove the STAC extensions declared by the DPR processors without any of their fields."""
     item_dict = item.to_dict(include_self_link=False, transform_hrefs=False)
@@ -269,6 +335,9 @@ def fix_dpr_item(item: Item, logger) -> None:
     _fix_classification_classes(item, logger)
     _fix_projection_shape(item, logger)
     _fix_satellite_fields(item, logger)
+    _fix_processing_fields(item.properties, "item", logger)
+    for key, asset in item.assets.items():
+        _fix_processing_fields(asset.extra_fields, f"asset {key}", logger)
     _remove_unused_extensions(item, logger)
 
 
