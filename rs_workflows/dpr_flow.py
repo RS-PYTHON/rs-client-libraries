@@ -449,18 +449,17 @@ def owned_temporary_paths(payload: PayloadSchema, logger) -> list[str]:
     owned = []
     for path in dict.fromkeys(paths):
         candidate = Path(path)
-        if (
-            not isinstance(job_id, UUID)
-            or not isinstance(attempt_id, UUID)
-            or not candidate.is_absolute()
-            or ".." in candidate.parts
-            or candidate.name != str(attempt_id)
+        invalid_ids = not isinstance(job_id, UUID) or not isinstance(attempt_id, UUID)
+        invalid_location = not candidate.is_absolute() or ".." in candidate.parts
+        invalid_ownership = (
+            candidate.name != str(attempt_id)
             or candidate.parent.name not in ("temporary", "workflow-temporary")
             or candidate.parent.parent.name != str(job_id)
-            or candidate.is_symlink()
-            or candidate.parent.is_symlink()
-            or candidate.parent.parent.is_symlink()
-        ):
+        )
+        follows_symlink = (
+            candidate.is_symlink() or candidate.parent.is_symlink() or candidate.parent.parent.is_symlink()
+        )
+        if invalid_ids or invalid_location or invalid_ownership or follows_symlink:
             logger.error("Autoclean refused unowned temporary path %r", path)
             continue
         owned.append(path)

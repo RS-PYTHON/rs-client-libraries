@@ -413,6 +413,7 @@ def test_generate_payload_shared_temporary_paths(
     assert path.parent == Path("/mnt/client/00000000-0000-4000-8000-000000000001/temporary")
     assert UUID(path.name).version == 4
     assert "autoclean_temporary_folder" not in config
+    assert payload.general_configuration is not None
     assert payload.general_configuration.autoclean_temporary_folder is True
     if worker_path is None:
         assert "temporary__folder_local" not in config
@@ -427,12 +428,13 @@ def test_generate_payload_shared_temporary_paths(
         ("", ""),
         (
             "/mnt/share/ads-01",
-            "/mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary/" "00000000-0000-4000-8000-000000000002",
+            "/mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary/"
+            + "00000000-0000-4000-8000-000000000002",
         ),
         (
             "file:///mnt/share/ads-01",
             "file:///mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary/"
-            "00000000-0000-4000-8000-000000000002",
+            + "00000000-0000-4000-8000-000000000002",
         ),
         ("s3://bucket/tmp", "s3://bucket/tmp"),
     ],
@@ -537,6 +539,7 @@ def test_generate_payload_sets_the_upload_max_concurrency(
         dpr_process_in=mock_dpr_process_in,
     )
 
+    assert payload.general_configuration is not None
     general_configuration = payload.general_configuration.dump()
     if max_concurrency is None:
         assert "triggering__stage_s3_upload_max_concurrency" not in general_configuration
@@ -2328,7 +2331,12 @@ def test_build_payload_excludes_io_from_disabled_processing_units(mocker, flow_e
         "output_products": [{"name": "S03DORDOP", "mandatory": True}],
     }
     payload = build_payload(
-        flow_env, [active, inactive], [], mock_dpr_process_in, MagicMock(job_identifier=uuid4()), [],
+        flow_env,
+        [active, inactive],
+        [],
+        mock_dpr_process_in,
+        MagicMock(job_identifier=uuid4()),
+        [],
     )
     get_io_mock.assert_called_once()
     assert get_io_mock.call_args.args[0] is active
@@ -2394,7 +2402,12 @@ def test_temporary_path_is_retained_when_autoclean_is_disabled(mocker, flow_env,
         StorageConfig({}, data=config),
         [],
     )
-    assert payload.workflow[0].parameters["temporary_path"]
+    workflow = payload.workflow
+    assert workflow is not None
+    step = next(iter(workflow))
+    parameters = step.parameters
+    assert parameters is not None
+    assert parameters["temporary_path"]
     assert payload.autoclean_workflow_temporary_paths == []
 
 

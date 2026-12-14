@@ -15,21 +15,18 @@
 """Unit tests for rs_workflows/operation/clean_old_prefect_workers_flow.py"""
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 import responses as responses_lib
 
+from rs_workflows.operation import clean_old_prefect_workers_flow
 from rs_workflows.operation.clean_old_prefect_workers_flow import (
     cleanup_offline_workers,
 )
 
 # The URL we register with `responses` and that the flow must call.
 MOCKED_API_URL = "http://prefect-server:4200/api"
-
-# Module path of the PREFECT_API_URL setting object used by the flow.
-FLOW_MODULE = "rs_workflows.operation.clean_old_prefect_workers_flow"
 
 
 def _make_worker(name: str, status: str = "OFFLINE", heartbeat: str | None = None) -> dict:
@@ -51,17 +48,9 @@ def _recent_heartbeat(minutes: int = 30) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _patch_prefect_api_url():
-    """
-    Patch PREFECT_API_URL `inside the flow module` so that PREFECT_API_URL.value()
-    always returns MOCKED_API_URL, regardless of what prefect's test harness sets.
-    Setting the env var (from prefect_env fixture in conftest) is not enough because
-    the harness overrides it at runtime.
-    """
-    mock_setting = MagicMock()
-    mock_setting.value.return_value = MOCKED_API_URL
-    with patch(f"{FLOW_MODULE}.PREFECT_API_URL", mock_setting):
-        yield
+def _patch_prefect_api_url(monkeypatch):
+    """Keep the cleanup flow's API requests directed at the local response mock."""
+    monkeypatch.setattr(clean_old_prefect_workers_flow, "_prefect_api_url", lambda: MOCKED_API_URL)
 
 
 # Tests

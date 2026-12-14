@@ -15,6 +15,7 @@
 """Unit tests for the default settings of the processings and the DPR flow call (rs_workflows.utils.dpr)."""
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -378,9 +379,10 @@ async def test_temporary_settings_reach_serialized_payload(mocker, sample_unit, 
     mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
     mocker.patch("rs_workflows.payload_generator.Secret.load", return_value=MagicMock())
     payload = generate_payload.fn(flow_env=flow_env, unit_list=[sample_unit], adfs=[], dpr_process_in=dpr_input)
-
     general = payload.dump()["general_configuration"]
-    # In a folder of the run, deleted by the flow after the run
-    assert general["temporary__folder"] == "/mnt/client/00000000-0000-4000-8000-000000000001/temporary"
+    # In a folder of this attempt, deleted by the flow after the run
+    temporary_path = Path(general["temporary__folder"])
+    assert temporary_path.parent == Path("/mnt/client/00000000-0000-4000-8000-000000000001/temporary")
+    assert UUID(temporary_path.name).version == 4
     assert general["temporary__folder_local"] == "/mnt/worker"
     assert general["triggering__temporary_shared"] is True

@@ -143,7 +143,9 @@ class StorageOptions(BasePayloadModel):
     key: SecretStr
     secret: SecretStr
     client_kwargs: dict[str, SecretStr]
-    # Other options (e.g. config_kwargs) are extra fields, from the storage configuration
+    config_kwargs: dict[str, Any] | None = None
+    max_concurrency: int | None = None
+    # Other options are extra fields from the storage configuration.
 
 
 class StoreParams(BasePayloadModel):

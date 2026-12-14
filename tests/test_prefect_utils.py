@@ -303,15 +303,16 @@ async def test_bucket_functions(monkeypatch, mocker):
         Key="destination/prefix/file",
     )
 
-    # s3_bucket._get_bucket_resource().objects.filter(...) should return a list of mock objects
-    mocker.patch.object(S3Bucket, "_get_bucket_resource", Mock())
-    Mock.filter = Mock(return_value=[Mock()])
+    # Keep the mocks on this bucket instance so they cannot leak into other tests.
+    bucket_resource = Mock()
+    bucket_resource.objects.filter.return_value = [Mock()]
+    mocker.patch.object(s3_bucket, "_get_bucket_resource", return_value=bucket_resource)
     # Spy on s3_bucket._get_s3_client().delete_objects(...)
-    mocker.patch.object(S3Bucket, "_get_s3_client", Mock())
-    Mock.delete_objects = (spy_delete_objects := Mock())
+    s3_client = Mock()
+    mocker.patch.object(s3_bucket, "_get_s3_client", return_value=s3_client)
     # Call the function
     prefect_utils.s3_delete("s3_prefix")
-    spy_delete_objects.assert_called_once()
+    s3_client.delete_objects.assert_called_once()
 
 
 async def test_s3_upload_bytes_uploads_in_memory(mocker):
@@ -539,6 +540,7 @@ async def test_wait_flow_run_completed(mocker, monkeypatch):
     flow_run_id = uuid4()
     flow_run = await prefect_utils.wait_flow_run(str(flow_run_id), "My flow run", poll_interval=timedelta(0))
 
+    assert flow_run.state is not None
     assert flow_run.state.is_completed()
     assert client.read_flow_run.await_count == 4
     client.read_flow_run.assert_awaited_with(flow_run_id)
