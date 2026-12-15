@@ -762,6 +762,7 @@ async def run_processor(
                 logger,
                 f"{processor!r} processor",
                 process_id=processor,
+                poll_interval=30,
             )
         finally:
             logger.info(f"Processor execution time: {str(timedelta(seconds=time.time() - start_time))}")
