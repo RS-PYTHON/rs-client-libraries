@@ -316,6 +316,13 @@ def test_time_axis_short_period():
     assert labels[-1] == "2026-12-15\n15:06"
 
 
+def _legend(figure: Figure) -> list[str]:
+    """Return the labels of the legend of a figure."""
+    legend = figure.get_axes()[0].get_legend()
+    assert legend
+    return [text.get_text() for text in legend.get_texts()]
+
+
 def test_figures(tmp_path):
     """The table and the timeline are drawn and saved as images."""
     timing = _scenario()
@@ -324,8 +331,7 @@ def test_figures(tmp_path):
     assert isinstance(table, Figure) and isinstance(timeline, Figure)
     texts = [text.get_text() for text in timeline.get_axes()[0].texts]
     assert "24:30:00 idle" in texts and "1:00:00" in texts
-    legend = [text.get_text() for text in timeline.get_axes()[0].get_legend().get_texts()]
-    assert legend == [
+    assert _legend(timeline) == [
         "Staging",
         "Conversion",
         "Search (ADF already in the catalog or in the EarthDataHub)",
@@ -345,3 +351,31 @@ def test_figures_without_steps():
     timing.element(Category.ADF, "s01_adf_refdb", "refdb")
     with pytest.raises(ValueError, match="no timeline"):
         timing_plots.timeline_figure(timing, "Timeline")
+
+
+async def test_add_processing_flow_run():
+    """A flow run is added to a step of its outputs, nothing if it is not finished."""
+    client = _client([], [_task_run("run-processor", 0.1, 0.2)])
+    timing = ScenarioTiming(client)
+    product = timing.element(Category.PRODUCT, "s03olcefr", "efr")
+    await timing.add_processing_flow_run(_flow_run("ql", 0, 1), [product], Step.QUICKLOOK)
+    assert product.phases == [Phase(Step.QUICKLOOK, at(0), at(1), "ql", (at(0.1), at(0.2)))]
+
+    running = _flow_run("ql", 2, 3)
+    running.end_time = None
+    await timing.add_processing_flow_run(running, [product])
+    assert len(product.phases) == 1
+    client.read_task_runs.assert_called_once()
+
+
+def test_table_present_steps():
+    """The table only has the steps done by at least one element, the timeline legend has the quicklooks."""
+    timing = ScenarioTiming(MagicMock())
+    product = timing.element(Category.PRODUCT, "s03olcefr", "efr")
+    product.phases += [Phase(Step.PROCESSING, at(0), at(1), "l1"), Phase(Step.QUICKLOOK, at(1), at(1.1), "ql")]
+    assert list(timing.table()[0]) == ["Type", "Collection", "Element", "Processing", "Quicklook", "of which processor"]
+    assert _legend(timing_plots.timeline_figure(timing, "Timeline")) == [
+        "Processing (flow run)",
+        "Processor",
+        "Quicklook",
+    ]

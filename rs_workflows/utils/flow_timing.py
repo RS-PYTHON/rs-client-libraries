@@ -17,8 +17,9 @@ Duration of the steps of a scenario run with the deployed Prefect flows, e.g. by
 products, converts them to Zarr, then processes them.
 
 For each element of the scenario (input product, ADF, generated product), the duration of its staging, search,
-conversion and processing is read from the Prefect API: the latest completed flow run of each step, found by its name,
-so the steps done before, e.g. by a previous run of the notebook, are included.
+conversion, processing and quicklook generation is read from the Prefect API: the latest completed flow run of each
+step, found by its name, so the steps done before, e.g. by a previous run of the notebook, are included. Or given flow
+runs, e.g. the flow runs triggered by a processing, found by rs_workflows.utils.flow_chain.
 
 Use rs_workflows.utils.timing_plots to draw them as a table or a timeline.
 """
@@ -73,6 +74,7 @@ class Step(StrEnum):
     SEARCH = "Search"
     CONVERSION = "Conversion"
     PROCESSING = "Processing"
+    QUICKLOOK = "Quicklook"
 
 
 class Category(StrEnum):
@@ -133,7 +135,7 @@ def format_duration(duration: timedelta | None) -> str:
     return f"{minutes // 60}:{minutes % 60:02}:{seconds:02}"
 
 
-async def _read_all(read: Callable[..., Awaitable[list[Any]]], **kwargs) -> list[Any]:
+async def read_all(read: Callable[..., Awaitable[list[Any]]], **kwargs) -> list[Any]:
     """Read all the pages of a Prefect API request."""
     results: list[Any] = []
     while True:
@@ -192,22 +194,30 @@ class ScenarioTiming:
 
     async def add_processing_run(self, flow_run_name: str, outputs: list[Element]) -> FlowRun | None:
         """
-        Add the latest completed flow run of a name, run by the generic processing (see
-        rs_workflows.on_demand_processing), to the processing steps of its output elements, with the duration of its
-        processor.
-
-        Its ADFs are added too, from the logs of its 'Process input ADFS' tasks: the duration of these tasks is a
-        staging step, or a search step if their 'stage-aux' sub-tasks only found the ADF in the catalog or the
-        EarthDataHub, without staging it.
+        Add the latest completed flow run of a name, run by the generic processing, to the processing steps of its
+        output elements, with its ADFs: see add_processing_flow_run.
 
         Return the flow run, None if there is none.
         """
         flow_run = await latest_completed_flow_run(self.client, flow_run_name)
-        if not flow_run or not flow_run.start_time or not flow_run.end_time:
-            return flow_run
+        if flow_run:
+            await self.add_processing_flow_run(flow_run, outputs)
+        return flow_run
+
+    async def add_processing_flow_run(self, flow_run: FlowRun, outputs: list[Element], step: Step = Step.PROCESSING):
+        """
+        Add a flow run, e.g. run by the generic processing (see rs_workflows.on_demand_processing), to a step of its
+        output elements (processing by default), with the duration of its processor. Nothing if it is not finished.
+
+        Its ADFs are added too, from the logs of its 'Process input ADFS' tasks: the duration of these tasks is a
+        staging step, or a search step if their 'stage-aux' sub-tasks only found the ADF in the catalog or the
+        EarthDataHub, without staging it.
+        """
+        if not flow_run.start_time or not flow_run.end_time:
+            return
         task_runs: list[TaskRun] = [
             task_run
-            for task_run in await _read_all(
+            for task_run in await read_all(
                 self.client.read_task_runs,
                 task_run_filter=TaskRunFilter(flow_run_id=TaskRunFilterFlowRunId(any_=[flow_run.id])),
             )
@@ -222,12 +232,9 @@ class ScenarioTiming:
                 max(run.end_time for run in processor_runs if run.end_time),
             )
         for output in outputs:
-            output.phases.append(
-                Phase(Step.PROCESSING, flow_run.start_time, flow_run.end_time, flow_run.name, processor),
-            )
+            output.phases.append(Phase(step, flow_run.start_time, flow_run.end_time, flow_run.name, processor))
 
         await self._add_adfs(flow_run, task_runs)
-        return flow_run
 
     async def _add_adfs(self, flow_run: FlowRun, task_runs: list[TaskRun]):
         """Add the ADFs staged or searched by the 'Process input ADFS' tasks of a processing flow run."""
@@ -247,7 +254,7 @@ class ScenarioTiming:
             for parent in task_run.task_inputs.get("__parents__", [])
             if isinstance(parent, TaskRunResult) and parent.id in adf_runs
         }
-        logs = await _read_all(
+        logs = await read_all(
             self.client.read_logs,
             log_filter=LogFilter(task_run_id=LogFilterTaskRunId(any_=[*adf_runs, *parents])),
             sort=LogSort.TIMESTAMP_ASC,
@@ -285,14 +292,15 @@ class ScenarioTiming:
     def table(self) -> list[dict[str, str]]:
         """
         Return one row per element, sorted by sorted_elements, with its category, collection, item ID, the total
-        duration of each step (H:MM:SS), and of the processor in its processing steps.
+        duration of each step done by at least one element (H:MM:SS), and of the processor in its processing steps.
         """
+        steps = [step for step in Step if any(phase.step == step for e in self.elements.values() for phase in e.phases)]
         return [
             {
                 "Type": element.category.value,
                 "Collection": element.collection,
                 "Element": element.item_id,
-                **{step.value: format_duration(element.duration(step)) for step in Step},
+                **{step.value: format_duration(element.duration(step)) for step in steps},
                 "of which processor": format_duration(element.processor_duration()),
             }
             for element in self.sorted_elements()

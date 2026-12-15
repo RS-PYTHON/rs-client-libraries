@@ -117,6 +117,30 @@ the `rs-python.s1-ard-result.<flow run id>` resource, after each on-demand proce
 }
 ```
 
+## Follow the chain of a flow run
+
+The flow runs started by an automation are linked to the event that started them by the
+`prefect.automation.action.executed` events of Prefect (related to the triggering event and to the created flow run).
+`flow_run_chain()` of `rs_workflows.utils.flow_chain` uses them to return all the flow runs that follow a flow run, e.g.
+a Level-0 processing: the flow runs started from its events (products, quicklooks...) and its sub-flow runs, then
+those that follow them, and so on. `add_chain_timing()` adds the duration of their processing and quicklook generation
+to the products, to draw them as a table and a timeline with `rs_workflows.utils.timing_plots`:
+
+```python
+from prefect.client.orchestration import get_client
+from rs_workflows.utils.flow_chain import add_chain_timing, flow_run_chain, latest_completed_run_of_flow
+from rs_workflows.utils.flow_timing import ScenarioTiming
+from rs_workflows.utils.timing_plots import save_figure, timeline_figure
+
+async with get_client() as client:
+    chain = await flow_run_chain(client, await latest_completed_run_of_flow(client, "process-s3-l0"))
+    for run in chain[0].walk():
+        print(run)  # the chain as a tree, with how each flow run was started
+    timing = ScenarioTiming(client)
+    await add_chain_timing(timing, chain)
+save_figure(timeline_figure(timing, "Sentinel-3 chain"), "s3_chain_timeline.png")
+```
+
 ## Add a step to the chain
 
 1. Make the upstream flow emit an event with the information needed by the next one in its payload, e.g. by running
