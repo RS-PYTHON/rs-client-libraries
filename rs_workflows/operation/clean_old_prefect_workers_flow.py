@@ -22,9 +22,17 @@ from urllib.parse import quote
 
 import requests
 from prefect import flow
-from prefect.settings import PREFECT_API_URL
+from prefect.settings import get_current_settings
 
 from rs_workflows.utils.prefect import get_logger
+
+
+def _prefect_api_url() -> str:
+    """Return the Prefect API URL from the active settings context."""
+    api_url = get_current_settings().api.url
+    if not api_url:
+        raise RuntimeError("Prefect API URL is not configured.")
+    return api_url.rstrip("/")
 
 
 @flow(name="cleanup-offline-workers")
@@ -63,7 +71,7 @@ def cleanup_offline_workers(
 
     # Example:
     # http://prefect-server:4200/api
-    api_url = str(PREFECT_API_URL.value()).rstrip("/")
+    api_url = _prefect_api_url()
 
     # Maximum accepted by the Prefect endpoint
     page_size = 200

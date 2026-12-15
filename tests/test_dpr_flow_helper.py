@@ -596,7 +596,7 @@ async def test_run_processor_filters_non_final_products(
     mock_prod_intermediate = mocker.Mock(id="product_intermediate", path="s3://out/intermediate", final_product=False)
 
     # Create payload with mixed products
-    payload = mocker.Mock()
+    payload = mocker.Mock(autoclean_workflow_temporary_paths=[], general_configuration=None)
     payload.io = mocker.Mock()
     payload.io.output_products = [mock_prod_final_1, mock_prod_intermediate, mock_prod_final_2]
 

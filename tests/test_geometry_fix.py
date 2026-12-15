@@ -155,9 +155,12 @@ def test_fix_geojson_geometry_reorders_bow_tie_quadrilateral(footprint):
     assert not Polygon(footprint).is_valid
     item = _item(mapping(Polygon(footprint)))
     bbox = item.bbox
+    assert bbox is not None
 
     fix_geojson_geometry(item)
 
+    assert item.geometry is not None
+    assert item.bbox is not None
     fixed = shape(item.geometry)
     assert isinstance(fixed, Polygon)
     assert fixed.is_valid
@@ -177,6 +180,7 @@ def test_fix_geojson_geometry_does_not_reorder_other_invalid_polygons():
 
     fix_geojson_geometry(item)
 
+    assert item.geometry is not None
     assert isinstance(shape(item.geometry), MultiPolygon)
 
 
@@ -226,6 +230,8 @@ def test_fix_geojson_geometry_removes_zero_area_polygons():
 
     fix_geojson_geometry(item)
 
+    assert item.geometry is not None
+    assert item.bbox is not None
     assert item.geometry["type"] == "Polygon"
     fixed = shape(item.geometry)
     assert fixed.is_valid
@@ -244,6 +250,7 @@ def test_fix_geojson_geometry_removes_zero_area_holes_and_keeps_multipolygons():
 
     fix_geojson_geometry(item)
 
+    assert item.geometry is not None
     assert item.geometry["type"] == "MultiPolygon"
     assert [len(polygon) for polygon in item.geometry["coordinates"]] == [1, 1]
     assert shape(item.geometry).equals(MultiPolygon([Polygon(square), Polygon(other)]))
@@ -255,5 +262,6 @@ def test_fix_geojson_geometry_keeps_fully_degenerate_footprint():
 
     fix_geojson_geometry(item)
 
+    assert item.geometry is not None
     assert item.geometry["type"] == "MultiPolygon"
     assert len(item.geometry["coordinates"]) == 1

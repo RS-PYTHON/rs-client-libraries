@@ -1038,15 +1038,16 @@ def _mocked_processor_output(mocker, mocked_s3, mocked_processor_log) -> tuple[s
     mock_future.result.return_value = mock_item
     mocker.patch("rs_workflows.dpr_flow.catalog_flow.get_item.submit", return_value=mock_future)
 
-    # use fixed UUIDs for testing mockup results, to match the ones generated in payload_generator.py
+    # Keep output UUIDs fixed while reserving a separate value for the attempt directory.
     fixed_uuids = [
         "00000000-0000-0000-0000-000000000001",
         "00000000-0000-0000-0000-000000000002",
     ]
-    # patch it in payload_generator where it's used to generate output paths
+    attempt_uuid = "00000000-0000-0000-0000-000000000003"
+    # patch it in payload_generator where it generates the attempt and output paths
     mocker.patch(
         "rs_workflows.payload_generator.uuid4",
-        side_effect=[uuid.UUID(u) for u in fixed_uuids],
+        side_effect=[uuid.UUID(attempt_uuid), *(uuid.UUID(u) for u in fixed_uuids)],
     )
 
     def mock_zattrs_data(item_id: str, product_type: str):

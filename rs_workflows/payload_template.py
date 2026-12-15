@@ -19,6 +19,7 @@ The schema is based on Pydantic (standard for schema + validation + autocompleti
 """
 
 from typing import Any, cast
+from uuid import UUID
 
 from pydantic import (  # , Configdict
     BaseModel,
@@ -142,7 +143,9 @@ class StorageOptions(BasePayloadModel):
     key: SecretStr
     secret: SecretStr
     client_kwargs: dict[str, SecretStr]
-    # Other options (e.g. config_kwargs) are extra fields, from the storage configuration
+    config_kwargs: dict[str, Any] | None = None
+    max_concurrency: int | None = None
+    # Other options are extra fields from the storage configuration.
 
 
 class StoreParams(BasePayloadModel):
@@ -340,6 +343,9 @@ class EOQCConfig(BasePayloadModel):
 class PayloadSchema(BasePayloadModel):
     """Root payload schema containing all configuration sections"""
 
+    temporary_job_id: UUID | None = Field(default=None, exclude=True)
+    temporary_attempt_id: UUID | None = Field(default=None, exclude=True)
+    autoclean_workflow_temporary_paths: list[str] = Field(default_factory=list, exclude=True)
     dotenv: list[str] | None = None
     general_configuration: GeneralConfiguration | None = None
     external_modules: list[ExternalModule] | None = None
