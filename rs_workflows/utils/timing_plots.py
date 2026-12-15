@@ -42,6 +42,7 @@ STEP_COLORS = {
     Step.CONVERSION: "#f47230",
     Step.PROCESSING: "#00b894",
     Step.SEARCH: "#f2a600",
+    Step.QUICKLOOK: "#ee7fac",
 }
 # Opacity of a processing flow run around its processor, as an hexadecimal suffix of the color
 FLOW_RUN_ALPHA = "59"
@@ -208,10 +209,15 @@ def timeline_figure(timing: ScenarioTiming, title: str, max_idle: timedelta = ti
                 if Step.PROCESSING in steps
                 else []
             ),
+            *(
+                [Patch(color=STEP_COLORS[Step.QUICKLOOK], label=Step.QUICKLOOK.value)]
+                if Step.QUICKLOOK in steps
+                else []
+            ),
         ],
         loc="lower left",
         bbox_to_anchor=(0, 1.01),
-        ncol=5,
+        ncol=6,
         frameon=False,
         fontsize=9,
     )
