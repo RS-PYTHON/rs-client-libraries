@@ -151,7 +151,9 @@ class StacBase(RsClient):
             RuntimeError: If an API error occurs.
         """
 
-        return self.ps_client.to_dict()
+        # Read the landing page again: ps_client.to_dict() is a snapshot taken when the client was created, with
+        # outdated links (e.g. the child links) as soon as a collection is added or removed afterwards.
+        return self.ps_client._stac_io.read_json(self.stac_href)  # pylint: disable=protected-access
 
     @handle_api_error
     def get_collections(self) -> Iterator[Collection]:
