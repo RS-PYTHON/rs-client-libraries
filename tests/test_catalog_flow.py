@@ -501,3 +501,73 @@ def test_fix_dpr_item_keeps_valid_satellite_fields():
     catalog_flow.fix_dpr_item(item, MagicMock())
 
     assert {key: value for key, value in item.properties.items() if key.startswith("sat:")} == properties
+
+
+def test_fix_dpr_item_processing_expression():
+    """The S3 OLCI L1 processing expression, a string, is moved to the processing lineage."""
+    processing_extension = "https://stac-extensions.github.io/processing/v1.2.0/schema.json"
+    item = Item(
+        id="S03OLCERR_20250612T020913_00119_A0046_T674",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2025, 6, 12, tzinfo=timezone.utc),
+        properties={
+            "processing:expression": "systematic",
+            "processing:level": "L1",
+            "processing:software": {"EOPF_CPM": "3.0.0", "S3OLCI": "1.0.0"},
+            "processing:datetime": "2026-12-14T10:11:12.123456",
+        },
+        stac_extensions=[processing_extension],
+    )
+    item.add_asset("data", Asset(href="s3://bucket/item.zarr", extra_fields={"processing:expression": "systematic"}))
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    assert {key: value for key, value in item.properties.items() if key.startswith("processing:")} == {
+        "processing:lineage": "systematic",
+        "processing:level": "L1",
+        "processing:software": {"EOPF_CPM": "3.0.0", "S3OLCI": "1.0.0"},
+        "processing:datetime": "2026-12-14T10:11:12.123456Z",
+    }
+    assert item.assets["data"].extra_fields == {"processing:lineage": "systematic"}
+    assert item.stac_extensions == [processing_extension]
+
+
+def test_fix_dpr_item_invalid_processing_fields():
+    """The invalid processing fields are removed, the valid ones are kept, the extension is removed if none is left."""
+    processing_extension = "https://stac-extensions.github.io/processing/v1.2.0/schema.json"
+    expression = {"format": "gdal-calc", "expression": "A*B"}
+    item = Item(
+        id="item",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2026, 12, 14, tzinfo=timezone.utc),
+        properties={
+            "processing:expression": "nominal",
+            "processing:lineage": "systematic",
+            "processing:facility": None,
+            "processing:version": 3,
+            "processing:software": {"EOPF_CPM": None},
+            "processing:datetime": "2026-12-14T11:11:12+01:00",
+        },
+        stac_extensions=[processing_extension],
+    )
+    item.add_asset("data", Asset(href="s3://bucket/item.zarr", extra_fields={"processing:expression": expression}))
+
+    catalog_flow.fix_dpr_item(item, MagicMock())
+
+    # The lineage is kept, so the expression is removed; the datetime is set in UTC
+    assert {key: value for key, value in item.properties.items() if key.startswith("processing:")} == {
+        "processing:lineage": "systematic",
+        "processing:datetime": "2026-12-14T10:11:12Z",
+    }
+    assert item.assets["data"].extra_fields == {"processing:expression": expression}
+    assert item.stac_extensions == [processing_extension]
+
+    # Without any processing field left, the extension is removed
+    item.properties["processing:datetime"] = "not a datetime"
+    del item.properties["processing:lineage"]
+    del item.assets["data"].extra_fields["processing:expression"]
+    catalog_flow.fix_dpr_item(item, MagicMock())
+    assert "processing:datetime" not in item.properties
+    assert not item.stac_extensions

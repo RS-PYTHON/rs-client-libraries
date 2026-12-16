@@ -452,12 +452,6 @@ async def asset_unzip_decompress(stac_item: Item, use_extension: bool = False) -
     return stac_item
 
 
-@task(name="Asset unzip")
-async def asset_unzip_decompress_task(*args, **kwargs) -> Item:
-    """See: asset_unzip_decompress"""
-    return await asset_unzip_decompress.fn(*args, **kwargs)
-
-
 def build_output_lineage(payload: PayloadSchema) -> dict[str, set[str]]:
     """
     Build each final output lineage by walking the executed payload workflow backwards.

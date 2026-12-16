@@ -493,8 +493,92 @@ async def test_on_demand_conversion_reads_safe_item_already_staged(monkeypatch, 
     )
     assert payload["output_zarr_dir_path"] == f"s3://output-bucket/{owner_id}/{output_collection}"
 
-    # The SAFE item is kept in the RS-Python catalog
+    # The SAFE item is kept in the RS-Python catalog, unmodified
     cleanup_submit_mock.assert_not_called()
+    catalog_client_mock.update_item.assert_not_called()
+
+
+async def test_on_demand_conversion_converts_a_zipped_safe_without_modifying_it(monkeypatch, mocker):
+    """A zipped SAFE item is given as it is to the conversion, which extracts it: the SAFE item is not modified."""
+    owner_id = "test-owner"
+    safe_item_id = "S1A_IW_SLC__1SDV_TEST"
+    input_collection = "s1-l1-iw-slc"
+    output_collection = "s01siwslc"
+    serialized_env = FlowEnvArgs(owner_id=owner_id)
+    conversion_input = ConversionIn(
+        env=serialized_env,
+        stac_input=f"https://rs-server.test/catalog/collections/copernicus:{input_collection}/items/{safe_item_id}",
+        generated_product_to_collection_identifier=FlowGeneratedProduct(
+            name="S01SIWSLC",
+            product_type="S01SIWSLC",
+            collection_name=output_collection,
+        ),
+        dask_cluster_label="dask-safe",
+    )
+    archive_href = f"s3://staged-bucket/copernicus/{input_collection}/{safe_item_id}/{safe_item_id}.SAFE.zip"
+    staged_safe_item = Item(
+        id=safe_item_id,
+        geometry={"type": "Polygon", "coordinates": [[[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]]]},
+        bbox=[1, 2, 3, 4],
+        datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        properties={"product:type": "IW_SLC__1S", "eopf:origin_datetime": "2024-01-02T03:04:05Z"},
+    )
+    staged_safe_item.add_asset(
+        f"{safe_item_id}.SAFE/preview/thumbnail.png",
+        Asset(href=f"s3://staged-bucket/copernicus/{input_collection}/{safe_item_id}/preview/thumbnail.png"),
+    )
+    staged_safe_item.add_asset(f"{safe_item_id}.SAFE.zip", Asset(href=archive_href, media_type="application/zip"))
+    staged_safe_item_dict = staged_safe_item.to_dict()
+
+    mocker.patch.object(on_demand_conversion_flow, "get_logger", return_value=MagicMock())
+    monkeypatch.setenv("JUPYTERHUB_API_TOKEN", "")
+    monkeypatch.setenv("DASK_GATEWAY_ADDRESS", "")
+    monkeypatch.setenv("RSPY_HOST_OSAM", "https://osam.test")
+
+    flow_env_mock = MagicMock()
+    flow_env_mock.owner_id = owner_id
+    flow_env_mock.serialize.return_value = serialized_env
+    flow_env_mock.start_span.return_value = nullcontext()
+    catalog_client_mock = MagicMock()
+    catalog_client_mock.rs_server_href = "https://rs-server.test"
+    catalog_client_mock.href_service = None
+    catalog_client_mock.get_items.return_value = [staged_safe_item]
+    flow_env_mock.rs_client.get_catalog_client.return_value = catalog_client_mock
+    monkeypatch.setattr(on_demand_conversion_flow, "FlowEnv", lambda env: flow_env_mock)
+
+    mocker.patch.object(on_demand_conversion_flow, "fetch_csv_from_endpoint", return_value=[])
+    mocker.patch.object(on_demand_conversion_flow, "find_s3_output_bucket", return_value="output-bucket")
+    mocker.patch.object(
+        on_demand_conversion_flow,
+        "read_zarr_stac_item",
+        return_value=Item(id="out", geometry=None, bbox=None, datetime=datetime(2024, 1, 1), properties={}),
+    )
+    conversion_future = MagicMock()
+    conversion_future.result.return_value = {"zarr_uri": f"s3://output-bucket/{owner_id}/{output_collection}/out.zarr"}
+    safe_conversion_submit_mock = mocker.patch.object(
+        on_demand_conversion_flow.safe_conversion_task,
+        "submit",
+        return_value=conversion_future,
+    )
+    mocker.patch.object(on_demand_conversion_flow.catalog_flow.publish, "submit")
+
+    await on_demand_conversion_flow.on_demand_conversion.fn(conversion_input)
+
+    # The zipped SAFE is given as it is to the conversion
+    _, payload, _ = safe_conversion_submit_mock.call_args.args
+    assert payload["input_safe_path"] == archive_href
+
+    # The SAFE item is not modified, neither in the catalog nor in memory
+    catalog_client_mock.update_item.assert_not_called()
+    assert staged_safe_item.to_dict() == staged_safe_item_dict
+
+
+def test_input_safe_path_rejects_other_archives():
+    """Only the zipped SAFE products are converted, not the other archives."""
+    item = Item(id="S1A_TEST", geometry=None, bbox=None, datetime=datetime(2024, 1, 1), properties={})
+    item.add_asset("product", Asset(href="s3://bucket/S1A_TEST.SAFE.tar.gz"))
+    with pytest.raises(RuntimeError, match="Unsupported SAFE archive"):
+        on_demand_conversion_flow.input_safe_path(item)
 
 
 async def test_on_demand_conversion_raises_when_catalog_item_not_found(monkeypatch, mocker):

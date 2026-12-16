@@ -27,6 +27,7 @@ from rs_client.stac.catalog_client import CatalogClient
 from rs_workflows import catalog_flow
 from rs_workflows.dpr_flow import create_stac_item
 from rs_workflows.flow_utils import (
+    ARCHIVE_SUFFIXES,
     ConversionIn,
     DprProcessedItemMetadata,
     FlowEnv,
@@ -41,10 +42,6 @@ from rs_workflows.payload_generator import (
 from rs_workflows.product_type_mapping import find_product_type
 from rs_workflows.staging_flow import staging_task
 from rs_workflows.utils.prefect import get_logger
-from rs_workflows.utils.utils import (
-    asset_unzip_decompress_task,
-    get_archived_item_indexes,
-)
 from rs_workflows.utils.zarr_utils import read_zarr_attributes
 
 # Path of an item href in the RS-Python catalog: /catalog/collections/<owner>:<collection>/items/<item ID>
@@ -213,6 +210,47 @@ async def safe_conversion_task(
         return result
 
 
+def safe_root_path(safe_item: Item) -> str:
+    """
+    Return the S3 path of the SAFE directory of an item whose SAFE product is already extracted.
+
+    The item can also have other assets than the SAFE product, e.g. a thumbnail.
+    """
+    input_asset = (
+        safe_item.assets.get("product")
+        or next((asset for asset in safe_item.assets.values() if ".SAFE" in asset.href), None)
+        or next(iter(safe_item.assets.values()), None)
+    )
+    if input_asset is None:
+        raise RuntimeError(f"No SAFE asset found for item {safe_item.id!r}")
+
+    href = input_asset.href.rstrip("/")
+    if ".SAFE/" in href:
+        return href.split(".SAFE/", 1)[0] + ".SAFE"
+    marker = f"/{safe_item.id}/"
+    if marker not in href:
+        raise RuntimeError(f"Cannot derive SAFE root path from asset href {href!r} and item id {safe_item.id!r}")
+    return href.split(marker, 1)[0] + f"/{safe_item.id}"
+
+
+def input_safe_path(safe_item: Item) -> str:
+    """
+    Return the S3 path of the SAFE product to convert, without modifying the SAFE item or its files:
+    the zipped SAFE product (`….SAFE.zip`), extracted by the conversion on the local disk of its worker,
+    or the SAFE directory.
+    """
+    archive_hrefs = [
+        asset.href
+        for _, asset in sorted(safe_item.assets.items(), key=lambda name_asset: name_asset[0] != "product")
+        if asset.href.lower().endswith(ARCHIVE_SUFFIXES)
+    ]
+    if not archive_hrefs:
+        return safe_root_path(safe_item)
+    if not archive_hrefs[0].lower().endswith(".zip"):
+        raise RuntimeError(f"Unsupported SAFE archive (only zipped SAFE products are converted): {archive_hrefs[0]}")
+    return archive_hrefs[0]
+
+
 @task(name="Cleanup staged SAFE item")
 async def cleanup_staged_safe_item_task(
     env: FlowEnvArgs,
@@ -343,29 +381,10 @@ async def on_demand_conversion(
                 f"name of the input item (e.g. 'product').",
             )
 
-        # Start from the staged catalog item; if it contains an archived SAFE asset,
-        # step 2 will replace this with the uncompressed item.
+        # The SAFE item is the conversion input: it is only read, never modified, neither in the catalog nor in S3.
         safe_item = catalog_items.items[0]
 
-        # 2. Prepare assets for conversion (e.g. unzip if needed)
-        try:
-            for idx in get_archived_item_indexes(catalog_items):
-                safe_zipped_item = catalog_items.items[idx]
-                logger.info(f"Processing item {safe_zipped_item.id} for asset extraction...")
-                safe_unzipped_item = asset_unzip_decompress_task.submit(safe_zipped_item, True)
-                safe_item = safe_unzipped_item.result()  # type: ignore[assignment]
-                safe_item.assets.pop("product", None)
-                catalog_client.update_item(safe_item)
-        except Exception as err:
-            raise RuntimeError(
-                "Error while trying to update the item collection with the uncompressed/unzipped items. "
-                "This error is likely due to a failure in the asset_unzip_decompress_task. "
-                "Check previous logs for more details.",
-            ) from err
-        logger.info(f"Asset preparation completed, proceeding with conversion... {safe_item.to_dict()}")
-        logger.info("Staging task completed, proceeding with conversion...")
-
-        # 3. compute the output product type from the product type mapping
+        # 2. compute the output product type from the product type mapping
 
         legacy_product_type = safe_item.properties["product:type"]  # ex: IW_SLC__1S
         logger.info(f"Legacy SAFE product type used for mapping: {legacy_product_type}")
@@ -375,7 +394,7 @@ async def on_demand_conversion(
             raise RuntimeError(f"No product type mapping found for legacy product type {legacy_product_type!r}")
         logger.info(f"Resolved SAFE conversion output product type: {output_product_type}")
 
-        # 4. compute the output bucket from the provided generated_product_to_collection_identifier mapping
+        # 3. compute the output bucket from the provided generated_product_to_collection_identifier mapping
 
         # Match the computed output product type with the flow input mapping.
         # This gives us the output collection requested by the caller.
@@ -406,36 +425,12 @@ async def on_demand_conversion(
             output_collection,
         )
 
-        # 5. convert to zarr
-        # dpr_client.run_conv_safe_zarr(payload, cluster_info_eopf)
-        # The staged catalog item must expose the SAFE product asset expected by the conversion step.
-        # The item can also have other assets than the SAFE product, e.g. a thumbnail
-        input_asset = (
-            safe_item.assets.get("product")
-            or next((asset for asset in safe_item.assets.values() if ".SAFE" in asset.href), None)
-            or next(iter(safe_item.assets.values()), None)
-        )
-        if input_asset is None:
-            raise RuntimeError(f"No SAFE asset found for item {safe_item.id!r}")
-
-        href = input_asset.href.rstrip("/")
-        if ".SAFE/" in href:
-            input_safe_path = href.split(".SAFE/", 1)[0] + ".SAFE"
-        else:
-            marker = f"/{safe_item.id}/"
-            if marker not in href:
-                raise RuntimeError(
-                    f"Cannot derive SAFE root path from asset href {href!r} and item id {safe_item.id!r}",
-                )
-            input_safe_path = href.split(marker, 1)[0] + f"/{safe_item.id}"
-        logger.info(f"Using input SAFE path for conversion: {input_safe_path}")
-
-        # Temporary local workaround: use the original input SAFE location until staging keeps file:local_path.
-        # input_safe_path = original_input_safe_path
-        # logger.info(f"Using original input SAFE path for conversion: {input_safe_path}")
+        # 4. get the S3 path of the SAFE product to convert: the SAFE item is only read, never modified
+        safe_path = input_safe_path(safe_item)
+        logger.info(f"Using input SAFE path for conversion: {safe_path}")
 
         payload = {
-            "input_safe_path": input_safe_path,
+            "input_safe_path": safe_path,
             "output_zarr_dir_path": output_zarr_dir_path,
             "zarr_format": conversion_input.zarr_format,
         }
@@ -447,6 +442,7 @@ async def on_demand_conversion(
             cluster_instance=conversion_input.dask_cluster_instance or "",
         )
 
+        # 5. convert to zarr
         conversion = safe_conversion_task.submit(
             flow_env.serialize(),
             payload,

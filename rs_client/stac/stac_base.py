@@ -264,7 +264,7 @@ class StacBase(RsClient):
             return collection.get_items(*items_ids)
 
         # Retrieve all items
-        self.logger.info(f"Retrieving all items from collection '{collection_id}'.")
+        self.logger.debug(f"Retrieving all items from collection '{collection_id}'.")
         return collection.get_items()
 
     @handle_api_error
