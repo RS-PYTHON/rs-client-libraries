@@ -67,6 +67,9 @@ from rs_workflows.utils.utils import (
     zarr_store_root,
 )
 
+# Path of the items of the RS-Server catalog, whatever its host: /catalog/collections/<owner>:<collection>/items/<id>
+CATALOG_PATH_PREFIX = "/catalog/"
+
 SPECIFIC_INPUT_PATTERN = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 TASK_TABLE_SCHEMA = osp.realpath(osp.join(osp.dirname(__file__), "../config/TaskTable.schema.json"))
@@ -601,8 +604,7 @@ async def dpr_processing(
                     if not source_href:
                         logger.warning("Skip lineage source '%s' because it has no STAC self link", logical_source)
                         continue
-                    parsed_href = urlsplit(source_href)
-                    source_href = urlunsplit(("", "", parsed_href.path, parsed_href.query, parsed_href.fragment))
+                    source_href = lineage_href(source_href)
                     processed_item.stac_item.add_derived_from(source_href)
                     added_hrefs.add(source_href)
 
@@ -620,6 +622,26 @@ async def dpr_processing(
         # NOTE: use .result() and not .wait() to unwrap and propagate exceptions, if any.
         published_items = published.result()  # type: ignore[unused-coroutine]
         return cast(list[dict[str, Any]], published_items)
+
+
+def lineage_href(href: str) -> str:
+    """
+    Return the href of a 'derived_from' link to a source item.
+
+    The href of an item of the RS-Server catalog is made relative, so that the catalog resolves it with its public
+    URL, whatever the URL the flow used to reach it. The href of an item of another STAC API (e.g. the Copernicus
+    DEM of EarthDataHub) is kept as is: made relative, it would point to a missing item of the RS-Server catalog.
+
+    Args:
+        href: Self href of the source item.
+
+    Returns:
+        The href of the 'derived_from' link.
+    """
+    parsed_href = urlsplit(href)
+    if not parsed_href.path.startswith(CATALOG_PATH_PREFIX):
+        return href
+    return urlunsplit(("", "", parsed_href.path, parsed_href.query, parsed_href.fragment))
 
 
 def add_adf_payload_sources(
