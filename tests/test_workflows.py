@@ -957,3 +957,21 @@ def test_build_and_generate_payload_validates_adfs_before_submitting_tasks(mocke
         )
 
     process_mock.submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "href, expected",
+    [
+        (
+            "http://rs-server-catalog.processing.svc/catalog/collections/owner:s01siwslc/items/SLC.zarr?a=1",
+            "/catalog/collections/owner:s01siwslc/items/SLC.zarr?a=1",
+        ),
+        (
+            "https://earthdatahub.destine.eu/api/stac/v1/collections/copernicus-dem/items/GLO-30",
+            "https://earthdatahub.destine.eu/api/stac/v1/collections/copernicus-dem/items/GLO-30",
+        ),
+    ],
+)
+def test_lineage_href(href, expected):
+    """The href of a catalog item is made relative, the one of an external STAC item is kept."""
+    assert on_demand_processing.lineage_href(href) == expected
