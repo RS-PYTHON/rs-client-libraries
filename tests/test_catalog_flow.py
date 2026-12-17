@@ -133,7 +133,11 @@ async def test_publish_tempfixes(
                     "processing:facility": "Processor facility",
                     "processing:software": {"EOPF_CPM": "3.0.0", "DPR": "1.0.0", "rs-python": "old"},
                 },
-                stac_extensions=["https://stac-extensions.github.io/processing/v1.3.0/schema.json"],
+                stac_extensions=[
+                    "https://stac-extensions.github.io/processing/v1.1.0/schema.json",
+                    "https://stac-extensions.github.io/processing/v1.3.0/schema.json",
+                    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+                ],
                 datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
                 geometry={"type": "Point", "coordinates": [0, 0]},
                 bbox=[0, 0, 0, 0],
@@ -152,7 +156,10 @@ async def test_publish_tempfixes(
         "DPR": "1.0.0",
         "rs-python": version("rs-client-libraries"),
     }
-    assert added_item.stac_extensions == ["https://stac-extensions.github.io/processing/v1.3.0/schema.json"]
+    assert added_item.stac_extensions == [
+        "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+        "https://stac-extensions.github.io/processing/v1.3.0/schema.json",
+    ]
     assert published_items == [{**added_item.to_dict(), "collection": collection_id}]
 
     # invalid provider roles should be filtered
