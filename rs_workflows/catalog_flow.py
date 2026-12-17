@@ -25,6 +25,7 @@ from prefect import flow, runtime, task
 from prefect.artifacts import acreate_markdown_artifact
 from pystac import Item, ItemCollection, Link
 
+from rs_client import __version__ as rs_client_version
 from rs_client.stac.catalog_client import CatalogClient
 from rs_common.geometry_fix import fix_geojson_geometry
 from rs_workflows.flow_utils import (
@@ -217,7 +218,13 @@ def _fix_satellite_fields(item: Item, logger) -> None:
             logger.warning(f"{field} {value!r} is not valid. Removed.")
 
 
+# STAC Processing fields, facility, and schema used when publishing generated products.
 PROCESSING_STRING_FIELDS = ("processing:lineage", "processing:level", "processing:facility", "processing:version")
+RS_PROCESSING_FACILITY = "Reference System"
+PROCESSING_SCHEMA = "https://stac-extensions.github.io/processing/v1.2.0/schema.json"
+PROCESSING_SCHEMA_PATTERN = re.compile(
+    r"https://stac-extensions\.github\.io/processing/v(\d+)\.(\d+)\.\d+/schema\.json",
+)
 
 
 def _fix_processing_fields(fields: dict[str, Any], location: str, logger) -> None:
@@ -422,6 +429,22 @@ async def _publish_item(
     # Resolve destination collection using metadata from STAC item
     target_collection = resolve_collection(item_metadata, generated_product_to_collection_identifier)
     fix_dpr_item(item, logger)
+
+    # Use the Reference System facility for all generated products (RSPY-1207).
+    item.properties["processing:facility"] = RS_PROCESSING_FACILITY
+    item.properties.setdefault("processing:software", {})["rs-python"] = rs_client_version
+
+    # PRIP requires Processing 1.2.0 or later (STAC-PRIP-CORE-REQ-0102).
+    processing_schema = PROCESSING_SCHEMA
+    for extension in item.stac_extensions:
+        match = PROCESSING_SCHEMA_PATTERN.fullmatch(extension)
+        if match and tuple(map(int, match.groups())) >= (1, 2):
+            processing_schema = extension
+            break
+    # Keep one Processing declaration and preserve all other STAC extensions.
+    item.stac_extensions = [
+        extension for extension in item.stac_extensions if not PROCESSING_SCHEMA_PATTERN.fullmatch(extension)
+    ] + [processing_schema]
 
     # Add processing url link for each STAC item
     platform = os.environ.get("RSPY_PREFECT_URL")
