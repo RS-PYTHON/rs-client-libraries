@@ -219,6 +219,10 @@ class TestStacBase:
     def test_handle_api_error_decorator(self, client, mocker, request):
         """Test APIError while GET landing page."""
         client_instance = request.getfixturevalue(client)
-        mocker.patch.object(client_instance.ps_client, "to_dict", side_effect=APIError)
+        mocker.patch.object(
+            client_instance.ps_client._stac_io,  # pylint: disable=protected-access
+            "read_json",
+            side_effect=APIError,
+        )
         with pytest.raises(RuntimeError, match="Pystac client returned exception:"):
             client_instance.get_landing()

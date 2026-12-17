@@ -115,11 +115,17 @@ async def process_l0_last_steps(
             raise ValueError("Missing or invalid 'datetime' property in item_session")
         session_datetime = datetime.fromisoformat(published)
 
+        # The catalog returns the collection id prefixed by its owner: the flows expect the short name
+        owner = item_session.properties.get("owner")
+        collection_name = str(item_session.collection_id)
+        if owner:
+            collection_name = collection_name.removeprefix(f"{owner}_")
+
         input_products = [
             FlowInputProduct(
                 name=L0_PROCESSINGS[mission][1],
                 item_id=session,
-                collection_name=str(item_session.collection_id),
+                collection_name=collection_name,
             ),
         ]
         l0_result = await call_dpr_flow(

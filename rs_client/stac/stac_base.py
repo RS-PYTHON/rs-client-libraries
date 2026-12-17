@@ -20,7 +20,7 @@ from functools import lru_cache, wraps
 from typing import Any, cast
 
 import requests
-from pystac import Collection, Item, ItemCollection, STACError
+from pystac import Collection, Item, ItemCollection
 from pystac_client import Client
 from pystac_client.collection_client import CollectionClient
 from pystac_client.exceptions import APIError
@@ -151,7 +151,9 @@ class StacBase(RsClient):
             RuntimeError: If an API error occurs.
         """
 
-        return self.ps_client.to_dict()
+        # Read the landing page again: ps_client.to_dict() is a snapshot taken when the client was created, with
+        # outdated links (e.g. the child links) as soon as a collection is added or removed afterwards.
+        return self.ps_client._stac_io.read_json(self.stac_href)  # pylint: disable=protected-access
 
     @handle_api_error
     def get_collections(self) -> Iterator[Collection]:
@@ -261,20 +263,7 @@ class StacBase(RsClient):
         if items_ids:
             self.logger.debug(f"🔍 Retrieving specific items from collection '{collection_id}'.")
 
-            # Fetch the items one by one from the collection /items/{item_id} endpoint. Don't call
-            # collection.get_items(*items_ids): it searches /search?collections=<collection.id>, but the catalog
-            # collection.id has no owner, so the catalog would search the collection of the API key user instead
-            # of the requested owner.
-            def iter_items():
-                for item_id in items_ids:
-                    try:
-                        item = collection.get_item(item_id)
-                        if item:
-                            yield item
-                    except (APIError, requests.HTTPError, STACError, ValueError, TypeError) as exc:
-                        self.logger.warning("Failed to retrieve item '%s': %s", item_id, exc)
-
-            return iter_items()
+            return collection.get_items(*items_ids)
 
         # Retrieve all items
         self.logger.debug(f"Retrieving all items from collection '{collection_id}'.")

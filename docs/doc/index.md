@@ -88,6 +88,10 @@ staging_client.wait_for_jobs(jobs)
 catalog_client = rs_client.get_catalog_client()
 items = list(catalog_client.get_items("my-sessions"))
 
+# The catalog returns the collection ids prefixed by their owner: "<owner_id>_my-sessions".
+# The CatalogClient methods take the short collection id ("my-sessions") and the optional owner_id.
+print(items[0].collection_id)
+
 # Get your object storage credentials
 credentials = await rs_client.get_osam_client().get_credentials()
 ```
