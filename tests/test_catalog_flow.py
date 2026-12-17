@@ -15,6 +15,7 @@
 """Unit tests for catalog_flow.py"""
 
 from datetime import datetime, timezone
+from importlib.metadata import version
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -70,7 +71,8 @@ async def test_publish_tempfixes(
     artifact_mock = AsyncMock()
     monkeypatch.setattr(catalog_flow, "acreate_markdown_artifact", artifact_mock)
 
-    # Mock add_item
+    # Keep the publishing test independent of the remote STAC schemas.
+    mocker.patch.object(Item, "validate")
     spy_add_item = mocker.spy(catalog_client.CatalogClient, "add_item")
 
     # Mock Catalog API calls
@@ -113,6 +115,9 @@ async def test_publish_tempfixes(
     assert added_collection == collection_id
     assert added_item.geometry is None
     assert added_item.bbox is None
+    assert added_item.properties["processing:facility"] == "Reference System"
+    assert added_item.properties["processing:software"] == {"rs-python": version("rs-client-libraries")}
+    assert added_item.stac_extensions == ["https://stac-extensions.github.io/processing/v1.2.0/schema.json"]
     assert published_items == [{**added_item.to_dict(), "collection": collection_id}]
 
     # instruments as string should be converted to list
@@ -125,7 +130,10 @@ async def test_publish_tempfixes(
                     "product:type": "S1_GRD",
                     "datetime": "2024-01-01T00:00:00Z",
                     "instruments": "instrument1",  # String instead of list
+                    "processing:facility": "Processor facility",
+                    "processing:software": {"EOPF_CPM": "3.0.0", "DPR": "1.0.0", "rs-python": "old"},
                 },
+                stac_extensions=["https://stac-extensions.github.io/processing/v1.3.0/schema.json"],
                 datetime=datetime(2024, 1, 1, tzinfo=timezone.utc),
                 geometry={"type": "Point", "coordinates": [0, 0]},
                 bbox=[0, 0, 0, 0],
@@ -138,6 +146,13 @@ async def test_publish_tempfixes(
     published_items = await catalog_flow.publish.fn(env, catalog_mapping, items_metadata_2)
     _, _, added_item = spy_add_item.call_args_list[0][0]
     assert added_item.properties["instruments"] == ["instrument1"]
+    assert added_item.properties["processing:facility"] == "Reference System"
+    assert added_item.properties["processing:software"] == {
+        "EOPF_CPM": "3.0.0",
+        "DPR": "1.0.0",
+        "rs-python": version("rs-client-libraries"),
+    }
+    assert added_item.stac_extensions == ["https://stac-extensions.github.io/processing/v1.3.0/schema.json"]
     assert published_items == [{**added_item.to_dict(), "collection": collection_id}]
 
     # invalid provider roles should be filtered
