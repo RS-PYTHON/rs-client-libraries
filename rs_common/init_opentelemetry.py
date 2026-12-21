@@ -30,10 +30,13 @@ from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.trace.span import NonRecordingSpan, Span, SpanContext, TraceFlags
 from opentelemetry.util._decorator import _agnosticcontextmanager
 
+from rs_common.logging import Logging
 from rs_common.utils import env_bool
 
 lock = Lock()
 INITIALIZED = False
+
+logger = Logging.default(__name__)
 
 
 # Show details of http headers and body/content in tempo/grafana ?
@@ -205,6 +208,7 @@ def start_span(
     # Create a main span
     if not span_context:
         with tracer.start_as_current_span(name) as span:
+            logger.info("OpenTelemetry trace_id=%032x", span.get_span_context().trace_id)
             yield span
 
     # Create a child span
@@ -220,4 +224,5 @@ def start_span(
             # Optionnaly, we could use the main span instead of creating
             # a new one, to be discussed.
             with tracer.start_as_current_span(name) as span:
+                logger.info("OpenTelemetry trace_id=%032x", span_context.trace_id)
                 yield span

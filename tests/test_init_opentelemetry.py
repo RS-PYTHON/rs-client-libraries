@@ -114,6 +114,7 @@ def test_botocore_hook(mocker):
 def test_start_span_creates_root_span(mocker):
     """Test start_span() creates a root span when no parent context is provided."""
     expected_span = mocker.Mock()
+    expected_span.get_span_context.return_value.trace_id = 1
 
     @contextmanager
     def fake_start_as_current_span(name):
