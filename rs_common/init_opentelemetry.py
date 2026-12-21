@@ -32,6 +32,7 @@ from opentelemetry.util._decorator import _agnosticcontextmanager
 
 from rs_common.logging import Logging
 from rs_common.utils import env_bool
+from rs_workflows.utils.prefect import get_logger
 
 lock = Lock()
 INITIALIZED = False
@@ -208,7 +209,7 @@ def start_span(
     # Create a main span
     if not span_context:
         with tracer.start_as_current_span(name) as span:
-            logger.info("OpenTelemetry trace_id=%032x", span.get_span_context().trace_id)
+            get_logger(__name__).info("OpenTelemetry trace_id=%032x", span.get_span_context().trace_id)
             yield span
 
     # Create a child span
@@ -224,5 +225,5 @@ def start_span(
             # Optionnaly, we could use the main span instead of creating
             # a new one, to be discussed.
             with tracer.start_as_current_span(name) as span:
-                logger.info("OpenTelemetry trace_id=%032x", span_context.trace_id)
+                get_logger(__name__).info("OpenTelemetry trace_id=%032x", span_context.trace_id)
                 yield span
