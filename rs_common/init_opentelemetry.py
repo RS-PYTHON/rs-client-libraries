@@ -30,14 +30,11 @@ from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.trace.span import NonRecordingSpan, Span, SpanContext, TraceFlags
 from opentelemetry.util._decorator import _agnosticcontextmanager
 
-from rs_common.logging import Logging
 from rs_common.utils import env_bool
 from rs_workflows.utils.prefect import get_logger
 
 lock = Lock()
 INITIALIZED = False
-
-logger = Logging.default(__name__)
 
 
 # Show details of http headers and body/content in tempo/grafana ?

@@ -49,7 +49,8 @@ uv run pytest -m unit
 - Advanced flow management: [customise the DPR processing](docs/doc/advanced/customise-dpr-flow.md),
   [systematic processing](docs/doc/advanced/systematic-processing.md), [create a custom flow](docs/doc/advanced/custom-flow.md)
 - Operation: [object storage quota monitoring](docs/doc/operation/quota-monitoring.md),
-  [performance indicators](docs/doc/operation/performance-indicators.md)
+  [performance indicators](docs/doc/operation/performance-indicators.md),
+  [find the rs-server logs of a flow run (trace_id)](docs/doc/operation/opentelemetry-tracing.md)
 - Online documentation of the whole project: <https://home.rs-python.eu/rs-documentation/>
 - Python package: <https://pypi.org/project/rs-client-libraries/>
 
