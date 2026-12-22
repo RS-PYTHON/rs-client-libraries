@@ -16,8 +16,9 @@
 
 import asyncio
 import math
+import random
 from time import perf_counter
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 import aiohttp
 from prefect import flow
@@ -33,6 +34,7 @@ class SearchResult(TypedDict):
     status: int | None
     elapsed_seconds: float
     error: str | None
+    collection: NotRequired[str]
 
 
 @flow(name="load-test-catalog-search", retries=0)
@@ -42,6 +44,7 @@ async def catalog_search_load(
     collections: list[str],
     request_count: int = 1000,
     timeout_seconds: float = 30,
+    random_collection_per_request: bool = False,
 ) -> list[SearchResult]:
     """
     Send a burst of concurrent POST catalog searches. Run only on an approved test environment.
@@ -49,11 +52,15 @@ async def catalog_search_load(
     Use the same filter, sortby and limit fields as search-catalog. The limit defaults to one item per
     response; pagination and retries are disabled so each attempt sends exactly one search request.
     All attempts finish before a failure is raised. Per-request timings and errors are logged.
+    If random_collection_per_request is enabled, each request searches one randomly chosen collection,
+    with replacement, and its result includes the selected collection.
     """
     if isinstance(request_count, bool) or not isinstance(request_count, int) or request_count < 1:
         raise ValueError("request_count must be a positive integer")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be finite and positive")
+    if random_collection_per_request and not collections:
+        raise ValueError("collections must not be empty when choosing a random collection per request")
 
     logger = get_logger()
     flow_env = FlowEnv(env)
@@ -73,8 +80,10 @@ async def catalog_search_load(
         started = perf_counter()
         status = None
         error = None
+        selected_collection = random.choice(body["collections"]) if random_collection_per_request else None
+        request_body = {**body, "collections": [selected_collection]} if selected_collection is not None else body
         try:
-            async with session.post(url, json=body, allow_redirects=False) as response:
+            async with session.post(url, json=request_body, allow_redirects=False) as response:
                 status = response.status
                 response.raise_for_status()
                 if status != 200:
@@ -92,6 +101,8 @@ async def catalog_search_load(
             "elapsed_seconds": perf_counter() - started,
             "error": error,
         }
+        if selected_collection is not None:
+            result["collection"] = selected_collection
         if error is not None:
             logger.error("Catalog search result: %s", result)
         else:

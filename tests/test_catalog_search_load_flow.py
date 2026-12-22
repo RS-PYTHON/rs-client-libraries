@@ -16,7 +16,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from aiohttp import web
@@ -60,22 +60,74 @@ async def test_default_burst_is_1000_concurrent_requests(catalog, mocker):
     results = await load.catalog_search_load.fn(
         FlowEnvArgs(owner_id="owner"),
         {"filter": {"op": "=", "args": [{"property": "platform"}, "sentinel-3a"]}},
-        ["products"],
+        ["products", "other_products"],
     )
     assert len(results) == started == 1000
     assert all(result["status"] == 200 and result["error"] is None for result in results)
+    assert all("collection" not in result for result in results)
     assert session.call_args.kwargs["connector"].limit == 1000
     assert session.call_args.kwargs["cookies"] == {"session": "test-cookie"}
     assert session.call_args.kwargs["headers"] == {"x-api-key": "test-key"}
     assert session.call_args.kwargs["timeout"].sock_read == 30
-    call = session.return_value.__aenter__.return_value.post.call_args
-    assert call.args == ("https://catalog.example/catalog/search",)
-    assert call.kwargs["json"]["collections"] == ["owner_products"]
-    assert call.kwargs["json"]["limit"] == 1
-    assert call.kwargs["json"]["filter-lang"] == "cql2-json"
-    assert call.kwargs["allow_redirects"] is False
-    catalog.full_collection_id.assert_called_once_with(None, "products", "_")
+    http_call = session.return_value.__aenter__.return_value.post.call_args
+    assert http_call.args == ("https://catalog.example/catalog/search",)
+    assert http_call.kwargs["json"]["collections"] == ["owner_products", "owner_other_products"]
+    assert http_call.kwargs["json"]["limit"] == 1
+    assert http_call.kwargs["json"]["filter-lang"] == "cql2-json"
+    assert http_call.kwargs["allow_redirects"] is False
+    assert catalog.full_collection_id.call_args_list == [
+        call(None, "products", "_"),
+        call(None, "other_products", "_"),
+    ]
     await session.call_args.kwargs["connector"].close()
+
+
+async def test_random_collection_is_selected_per_request(catalog, mocker):
+    """Each concurrent request searches and reports exactly one selected collection."""
+    selections = iter([0, 2, 1, 0])
+    choice = mocker.patch.object(load.random, "choice", side_effect=lambda values: values[next(selections)])
+    received = []
+    all_started = asyncio.Event()
+    response = MagicMock()
+    response.status = 200
+    response.json = mocker.AsyncMock(return_value={"type": "FeatureCollection", "features": []})
+
+    @asynccontextmanager
+    async def post(*_args, **kwargs):
+        received.append(kwargs["json"])
+        if len(received) == 4:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=5)
+        yield response
+
+    session = mocker.patch.object(load.aiohttp, "ClientSession")
+    session.return_value.__aenter__.return_value.post = MagicMock(side_effect=post)
+    results = await load.catalog_search_load.fn(
+        FlowEnvArgs(owner_id="owner"),
+        {"filter": {"op": "=", "args": [{"property": "platform"}, "sentinel-3a"]}},
+        ["TMP_COLL_1", "TMP_COLL_2", "TMP_COLL_5100"],
+        request_count=4,
+        random_collection_per_request=True,
+    )
+
+    expected = ["owner_TMP_COLL_1", "owner_TMP_COLL_5100", "owner_TMP_COLL_2", "owner_TMP_COLL_1"]
+    assert [body["collections"] for body in received] == [[collection] for collection in expected]
+    assert [result["collection"] for result in results] == expected
+    assert all(body["filter-lang"] == "cql2-json" and body["limit"] == 1 for body in received)
+    assert all(result["status"] == 200 and result["error"] is None for result in results)
+    assert choice.call_count == 4
+    await session.call_args.kwargs["connector"].close()
+
+
+async def test_random_collection_requires_candidates(catalog):
+    """Fail before sending requests when random selection has no candidates."""
+    with pytest.raises(ValueError, match="collections must not be empty"):
+        await load.catalog_search_load.fn(
+            FlowEnvArgs(owner_id="owner"),
+            {},
+            [],
+            random_collection_per_request=True,
+        )
 
 
 @pytest.mark.parametrize("failure", [None, "http", "timeout", "invalid"])
