@@ -117,6 +117,20 @@ users (`operator-osam`, `operator-quota`), whose Prefect blocks must be initiali
 
 ## Benchmarking
 
+### Catalog search load
+
+`rs_workflows/catalog_search_load_flow.py:catalog_search_load` (`load-test-catalog-search`) sends
+`request_count` concurrent POST searches (default: **1000**) using the usual `env` Prefect blocks and authentication.
+Run it only against an approved test environment; it can overload the catalog.
+Pass `collections` and `catalog_cql2` with the same `filter`, `sortby` and `limit` fields as `search-catalog`.
+The HTTP page limit defaults to 1. Each attempt sends one request, without pagination, redirects or retries.
+`timeout_seconds` defaults to 30 seconds to reproduce the original client timeout; set it to 120 to compare the workaround.
+The HTTP connector permits the full burst, but actual concurrency still depends on runner and network capacity.
+Per-request HTTP status, elapsed seconds and errors, plus an aggregate count, are logged.
+The flow returns per-request results on success and fails after all attempts finish if any search fails.
+
+### Processor benchmark
+
 The `benchmark-processor` flow (`processor_name`, `processor_version`, `scenario_name`) reads its settings from the
 `benchmarking-<processor_name>-settings` Prefect variable and publishes the `benchmarking-result` artifact. Its
 implementation is a mockup.
