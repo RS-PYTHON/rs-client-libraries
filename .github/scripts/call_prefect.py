@@ -42,8 +42,8 @@ import yaml
 
 TIMEOUT = 60
 
-config = dict()
-credentials = dict()
+config = {}
+credentials = {}
 
 
 def init(config_yaml: str, credentials_yaml: str):

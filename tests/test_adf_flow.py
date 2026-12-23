@@ -17,6 +17,7 @@
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -149,7 +150,7 @@ def test_create_stac_item_from_zarr_prefers_stac_discovery(
     mocker.patch("rs_workflows.adf_flow.get_logger", return_value=MagicMock())
     item_id = f"S0{platform.upper()}_ADF_SLCDP_{start_datetime}_20991231T235959_20261124T131743"
     zarr_dir = tmp_path / "fallback-id.zarr"
-    metadata = {
+    metadata: dict[str, Any] = {
         "id": "bayespdf-esacci-avhrrmta-2007-p10y-cloud-v1",
         "properties": {"description": "source dataset"},
         "stac_discovery": {
@@ -1651,7 +1652,7 @@ def test_create_stac_item_from_zarr_computes_cristal_platform(mocker, tmp_path):
     """check that the platform 'cristal' is correctly inferred for an item starting with 'cria'."""
     mocker.patch("rs_workflows.adf_flow.get_logger", return_value=MagicMock())
     zarr_dir = tmp_path / "test.zarr"
-    zattrs_content = {
+    zattrs_content: dict[str, Any] = {
         "id": "CRI_A_ADF_RESO_20261028T043132",
         "properties": {
             "product:type": "ADF_FROAX",

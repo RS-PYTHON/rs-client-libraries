@@ -17,6 +17,7 @@
 # pylint: disable=protected-access
 
 from datetime import date, datetime, timezone
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -435,7 +436,7 @@ async def test_find_reference_db(mocker):
     """The latest REFERENCE_DB of the track of the SLCs, that intersects the first SLC, is used."""
     reference_db_item = s1_ard._build_reference_db_item(REFERENCE_DB_PATH, _slc_item())
     flow_env, catalog_client = _patch_catalog_client(mocker, ItemCollection([reference_db_item]))
-    slc_items = [_track_item(), _track_item()]
+    slc_items = cast(list[Item], [_track_item(), _track_item()])
 
     path, found_item = await s1_ard._find_reference_db(flow_env, slc_items, None)
     assert path == REFERENCE_DB_PATH

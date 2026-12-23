@@ -324,10 +324,12 @@ search.
 ## Shared temporary paths
 
 When an active step declares `temporary_path`, payload generation replaces its
-value with `<absolute_path>/<run-uuid>` from the `shared_disk` store selected by
+value with `<absolute_path>/<run-uuid>/workflow-temporary/<attempt-uuid>` from the `shared_disk` store selected by
 `product.default.pipeline` section `other`. Steps without the parameter are
 unchanged. The directory is unique per run and must be writable and accessible
-at the same path from all processing workers. The processor creates it when needed.
+at the same path from all processing workers. The processor creates it when needed. When `autoclean: true`, the flow
+attempts to remove the directory after a DPR error, including a lost connection; Dask writers may still be active.
+The flow does not remove this directory after a successful run. When `autoclean: false`, it is retained.
 
 ## Sentinel-3 L0 workflow outputs
 

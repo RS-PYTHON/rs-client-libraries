@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -294,7 +294,7 @@ def test_generate_payload_success(
     Mocks store params and get_io; verifies structure and logging.
     """
     mock_store_params = StoreParams(storage_options=None)
-    mock_storage_config = MagicMock()
+    mock_storage_config = MagicMock(job_identifier=uuid4())
     mock_storage_config.get_store_params.return_value = mock_store_params
     mock_storage_config.default_adfs_storage = "s3"
 
@@ -409,8 +409,11 @@ def test_generate_payload_shared_temporary_paths(
     )
     config = payload.dump()["general_configuration"]
     assert config["triggering__temporary_shared"] is True
-    assert config["temporary__folder"] == "/mnt/client/00000000-0000-4000-8000-000000000001/temporary"
+    path = Path(config["temporary__folder"])
+    assert path.parent == Path("/mnt/client/00000000-0000-4000-8000-000000000001/temporary")
+    assert UUID(path.name).version == 4
     assert "autoclean_temporary_folder" not in config
+    assert payload.general_configuration is not None
     assert payload.general_configuration.autoclean_temporary_folder is True
     if worker_path is None:
         assert "temporary__folder_local" not in config
@@ -423,14 +426,29 @@ def test_generate_payload_shared_temporary_paths(
     [
         (None, None),
         ("", ""),
-        ("/mnt/share/ads-01", "/mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary"),
-        ("file:///mnt/share/ads-01", "file:///mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary"),
+        (
+            "/mnt/share/ads-01",
+            "/mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary/"
+            + "00000000-0000-4000-8000-000000000002",
+        ),
+        (
+            "file:///mnt/share/ads-01",
+            "file:///mnt/share/ads-01/00000000-0000-4000-8000-000000000001/temporary/"
+            + "00000000-0000-4000-8000-000000000002",
+        ),
         ("s3://bucket/tmp", "s3://bucket/tmp"),
     ],
 )
 def test_run_temporary_folder(temporary_folder, expected):
     """Only a temporary folder on a disk gets a folder of the run, the flow can't delete the S3 folders."""
-    assert run_temporary_folder(temporary_folder, UUID("00000000-0000-4000-8000-000000000001")) == expected
+    assert (
+        run_temporary_folder(
+            temporary_folder,
+            UUID("00000000-0000-4000-8000-000000000001"),
+            UUID("00000000-0000-4000-8000-000000000002"),
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize("olci_processor", [DprProcessor.S3L1OLCI, DprProcessor.S3L2OLCI])
@@ -447,7 +465,7 @@ def test_generate_payload_sets_datatree_and_default_filename_only_for_olci(
     """
     mocker.patch(
         "rs_workflows.payload_generator.StorageConfig",
-        return_value=MagicMock(default_adfs_storage="s3"),
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=uuid4()),
     )
     mocker.patch(
         "rs_workflows.payload_generator.get_io",
@@ -499,7 +517,10 @@ def test_generate_payload_sets_the_upload_max_concurrency(
     max_concurrency,
 ):
     """The S3 upload concurrency of the process options is in the general configuration, only when it is set."""
-    mocker.patch("rs_workflows.payload_generator.StorageConfig", return_value=MagicMock(default_adfs_storage="s3"))
+    mocker.patch(
+        "rs_workflows.payload_generator.StorageConfig",
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=uuid4()),
+    )
     mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
     mocker.patch("rs_workflows.payload_generator.fetch_csv_from_endpoint", return_value=[])
     mocker.patch("rs_workflows.payload_generator.get_logger", return_value=MagicMock())
@@ -518,6 +539,7 @@ def test_generate_payload_sets_the_upload_max_concurrency(
         dpr_process_in=mock_dpr_process_in,
     )
 
+    assert payload.general_configuration is not None
     general_configuration = payload.general_configuration.dump()
     if max_concurrency is None:
         assert "triggering__stage_s3_upload_max_concurrency" not in general_configuration
@@ -567,7 +589,7 @@ def test_generate_payload_deduplicates_io(mocker, sample_unit, mock_dpr_process_
 
     mocker.patch(
         "rs_workflows.payload_generator.StorageConfig",
-        return_value=MagicMock(default_adfs_storage="s3"),
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=uuid4()),
     )
     mocker.patch(
         "rs_workflows.payload_generator.get_io",
@@ -612,7 +634,7 @@ def test_generate_payload_mockup_processor(mocker, flow_env, mock_dpr_process_in
     }
     mocker.patch(
         "rs_workflows.payload_generator.StorageConfig",
-        return_value=MagicMock(default_adfs_storage="s3"),
+        return_value=MagicMock(default_adfs_storage="s3", job_identifier=uuid4()),
     )
     mocker.patch(
         "rs_workflows.payload_generator.get_io",
@@ -2285,7 +2307,7 @@ def test_shared_folder_becomes_final_when_terminal_step_writes_it(mocker, flow_e
         [{"name": "first", "module": "pkg.unit"}, {"name": "last", "module": "pkg.unit"}],
         [],
         mock_dpr_process_in,
-        MagicMock(),
+        MagicMock(job_identifier=uuid4()),
         [],
     )
     assert payload.io is not None
@@ -2308,7 +2330,14 @@ def test_build_payload_excludes_io_from_disabled_processing_units(mocker, flow_e
         "active": False,
         "output_products": [{"name": "S03DORDOP", "mandatory": True}],
     }
-    payload = build_payload(flow_env, [active, inactive], [], mock_dpr_process_in, MagicMock(), [])
+    payload = build_payload(
+        flow_env,
+        [active, inactive],
+        [],
+        mock_dpr_process_in,
+        MagicMock(job_identifier=uuid4()),
+        [],
+    )
     get_io_mock.assert_called_once()
     assert get_io_mock.call_args.args[0] is active
     assert payload.io is not None
@@ -2335,11 +2364,20 @@ def test_temporary_path_uses_one_shared_disk_directory_per_run(mocker, flow_env,
     ]
     paths = []
     for _ in range(2):
-        payload = build_payload(flow_env, units, [], mock_dpr_process_in, StorageConfig({}, data=config), [])
+        payload = build_payload(
+            flow_env,
+            units,
+            [],
+            mock_dpr_process_in,
+            StorageConfig({}, data=config, job_identifier=UUID("00000000-0000-4000-8000-000000000001")),
+            [],
+        )
         first, second, unconfigured, inactive = payload.dump()["workflow"]
         path = Path(first["parameters"]["temporary_path"])
-        assert path.parent == Path("/mnt/share/cs-01")
+        assert path.parent == Path("/mnt/share/cs-01/00000000-0000-4000-8000-000000000001/workflow-temporary")
         assert UUID(path.name).version == 4
+        assert payload.autoclean_workflow_temporary_paths == [str(path)]
+        assert "autoclean_workflow_temporary_paths" not in payload.dump()
         assert first["parameters"]["batch_size"] == 5
         assert second["parameters"]["temporary_path"] == str(path)
         assert unconfigured["parameters"] == {"batch_size": 5}
@@ -2347,6 +2385,30 @@ def test_temporary_path_uses_one_shared_disk_directory_per_run(mocker, flow_env,
         paths.append(path)
     assert paths[0] != paths[1]
     assert parameters == {"temporary_path": "./tmp", "batch_size": 5}
+
+
+def test_temporary_path_is_retained_when_autoclean_is_disabled(mocker, flow_env, mock_dpr_process_in):
+    """Scratch on a storage configured for retention is not added to the cleanup list."""
+    mock_dpr_process_in.processor_name = "TEST_PROCESSOR"
+    mocker.patch("rs_workflows.payload_generator.get_io", return_value=([], []))
+    mocker.patch("rs_workflows.payload_generator.build_adfs", return_value=[])
+    config = json.loads((Path(__file__).parent.parent / "config/storage_configuration.json").read_text())
+    config["storage_configuration"][2]["autoclean"] = False
+    payload = build_payload(
+        flow_env,
+        [{"name": "first", "module": "pkg.unit", "parameters": {"temporary_path": "./tmp"}}],
+        [],
+        mock_dpr_process_in,
+        StorageConfig({}, data=config),
+        [],
+    )
+    workflow = payload.workflow
+    assert workflow is not None
+    step = next(iter(workflow))
+    parameters = step.parameters
+    assert parameters is not None
+    assert parameters["temporary_path"]
+    assert payload.autoclean_workflow_temporary_paths == []
 
 
 @pytest.mark.parametrize("storage_kind", [None, "local_disk", "obs"])
@@ -2399,7 +2461,7 @@ def test_legacy_s3_chunk_parameters_are_shared_even_from_disabled_units(
     original_cadu = units[0]
     if reverse_units:
         units.reverse()
-    payload = build_payload(flow_env, units, [], mock_dpr_process_in, MagicMock(), [])
+    payload = build_payload(flow_env, units, [], mock_dpr_process_in, MagicMock(job_identifier=uuid4()), [])
     assert get_io_mock.call_count == 3
     assert payload.workflow is not None
     workflow = payload.workflow or []

@@ -889,7 +889,7 @@ def _legacy_s3_chunk_parameters(unit_list: list[dict]) -> dict:
     return defaults
 
 
-def run_temporary_folder(temporary_folder: str | None, job_identifier: UUID) -> str | None:
+def run_temporary_folder(temporary_folder: str | None, job_identifier: UUID, attempt_identifier: UUID) -> str | None:
     """
     Return the temporary folder of the processor for a run: a folder of the run in the given temporary folder, if it
     is on a disk, that the flow deletes after the run, else the given temporary folder.
@@ -901,13 +901,17 @@ def run_temporary_folder(temporary_folder: str | None, job_identifier: UUID) -> 
     """
     if not temporary_folder or urlparse(temporary_folder).scheme.lower() not in ("", "file"):
         return temporary_folder
-    return os.path.join(temporary_folder, str(job_identifier), RUN_TEMPORARY_FOLDER)
+    return os.path.join(temporary_folder, str(job_identifier), RUN_TEMPORARY_FOLDER, str(attempt_identifier))
 
 
-def _resolve_temporary_path(step: WorkflowStep, storage_configuration: StorageConfig) -> None:
+def _resolve_temporary_path(
+    step: WorkflowStep,
+    storage_configuration: StorageConfig,
+    attempt_identifier: UUID,
+) -> str | None:
     """Route an explicit temporary_path to the shared disk directory for this run."""
     if step.parameters is None or "temporary_path" not in step.parameters:
-        return
+        return None
     store_name = storage_configuration.get_storage_for_pipeline_section("other")
     disk = (
         storage_configuration.get_disk_storage(store_name)
@@ -919,7 +923,9 @@ def _resolve_temporary_path(step: WorkflowStep, storage_configuration: StorageCo
             f"Step '{step.name}' uses temporary_path and requires an absolute shared_disk path "
             "in storage configuration section 'product.default.pipeline: other'",
         )
-    step.parameters = {**step.parameters, "temporary_path": disk["path"]}
+    path = os.path.join(disk["path"], "workflow-temporary", str(attempt_identifier))
+    step.parameters = {**step.parameters, "temporary_path": path}
+    return path if disk.get("autoclean") else None
 
 
 def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-arguments, too-many-locals
@@ -967,6 +973,8 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     )
     seen_inputs: set[str] = set()
     seen_outputs: dict[str, OutputProduct] = {}
+    attempt_identifier = uuid4()
+    autoclean_workflow_temporary_paths: set[str] = set()
     for unit in unit_list:
         try:
             workflow_steps.append(
@@ -986,7 +994,9 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
             if not workflow_steps[-1].active:
                 # EOPF skips this PU; its I/O must not be resolved or published.
                 continue
-            _resolve_temporary_path(workflow_steps[-1], storage_configuration)
+            temporary_path = _resolve_temporary_path(workflow_steps[-1], storage_configuration, attempt_identifier)
+            if temporary_path:
+                autoclean_workflow_temporary_paths.add(temporary_path)
             input_products, output_products = get_io(
                 unit,
                 dpr_process_in,
@@ -1046,7 +1056,11 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     temp_folder_s3_secret = (
         "s3" if dpr_process_in.temporary_folder and dpr_process_in.temporary_folder.startswith("s3://") else None
     )
-    temporary_folder = run_temporary_folder(dpr_process_in.temporary_folder, storage_configuration.job_identifier)
+    temporary_folder = run_temporary_folder(
+        dpr_process_in.temporary_folder,
+        storage_configuration.job_identifier,
+        attempt_identifier,
+    )
     processor_name = (
         dpr_process_in.processor_name.value
         if hasattr(dpr_process_in.processor_name, "value")
@@ -1054,6 +1068,9 @@ def build_payload(  # pylint: disable=too-many-arguments, too-many-positional-ar
     )
     is_olci_processor = processor_name in (DprProcessor.S3L1OLCI.value, DprProcessor.S3L2OLCI.value)
     payload = PayloadSchema(
+        temporary_job_id=storage_configuration.job_identifier,
+        temporary_attempt_id=attempt_identifier,
+        autoclean_workflow_temporary_paths=sorted(autoclean_workflow_temporary_paths),
         # add some default params, as stated in a comment from jira (stories 800/1050)
         general_configuration=GeneralConfiguration(
             logging__progress_level=dpr_process_in.env.logging_level.value,

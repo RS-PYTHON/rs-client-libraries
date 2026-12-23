@@ -348,7 +348,8 @@ async def on_demand_conversion(
                 asset_names=conversion_input.selected_assets or {"product"},
                 poll_interval=10,
             )
-            staging_results = legacy_product.result()  # type: ignore[unused-coroutine]
+            # Prefect resolves the async task result before result() returns; its Future type does not reflect that.
+            staging_results = cast(dict[str, dict], legacy_product.result())
 
             for job_name, job_result in staging_results.items():
                 if job_result.get("status") != "successful":

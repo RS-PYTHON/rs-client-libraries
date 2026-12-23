@@ -16,7 +16,7 @@
 
 import datetime
 import json
-from typing import Any
+from typing import Any, cast
 
 from prefect import flow, task
 from prefect.artifacts import acreate_markdown_artifact
@@ -153,7 +153,8 @@ async def aux_staging(
 
         # Wait for last task to end.
         # NOTE: use .result() and not .wait() to unwrap and propagate exceptions, if any.
-        staging_results = staged.result()
+        # Prefect resolves the async task result before result() returns; its Future type does not reflect that.
+        staging_results = cast(dict[str, dict], staged.result())
 
         # Check that all jobs monitored were successful. Otherwise, return status is "False"
         return_status = True
